@@ -9,6 +9,34 @@ All notable changes to the claude-desktop-extra packages will be documented in t
 - **The voice dictation waveform draws from the first frame,** in the main window and in popped-out windows. With some graphics drivers (reported with NVIDIA) it was a solid black bar until the window changed size.
 - **Native Wayland sessions only;** X11 and XWayland are untouched. `CDB_WAVEFORM_CANVAS_FIX=0` turns the fix off.
 
+### Themes in pop-out windows
+
+- **A custom theme reaches popped-out windows again,** with its colours, backdrop, spinner and window background, and follows live theme changes. Since upstream 6.28899.2 they showed the stock look.
+
+### Theme settings are never overwritten by mistake
+
+- **A config file that cannot be read or has a syntax error is left untouched** when a theme is applied (`claude-desktop-extra.json` / `.jsonc`). The picker says it applied the theme but could not save, with the place of a syntax error (line and column, no file content).
+- **Start-up messages of the theme engine, the theme picker and profile URL routing** reach `claude-patches.log`, for example an unknown theme name or a broken config.
+
+### Pop-out menus on native Wayland (#280)
+
+- **The frame helper of this package works together with claude.ai's own one.** claude.ai now ships a helper for pop-outs; ours is installed before it on every page load. Before, in some launches the two doubled animation callbacks, which could cost CPU during long animations.
+- **Native Wayland only;** `CDB_POPOUT_RAF_SHIM=0` still turns ours off.
+
+### Quick write: combinations as hold keys on KDE Plasma (thanks @OmiChrome, #409)
+
+- **Pick your own key combination,** for example Ctrl+Space, Super+Space or Ctrl+Alt+A. Settings -> Extra -> Custom Shortcuts -> Quick write keys took one key or two modifiers on KDE Plasma; now it also takes Ctrl, Alt or Super with another key, for Dictate, Speak and Type. A combination another program has is refused by name. On sway, Hyprland, Umbriel, Wayfire and X11 nothing changes ([details](docs/quick-write.md#your-own-keys)). A combination recorded on GNOME is now also used on KDE Plasma, where KDE can use it.
+- **A combination ends when the first of its keys comes up.** With Super in it, Escape also opens KDE's System Monitor; it cancels if you hold on for half a second, from Plasma 6.8.4 on with "Legacy X11 App Support" on and a letter, Space or a named key; otherwise it may not cancel.
+- **Combinations your apps need, such as Ctrl+C,** are not used as a hold key on KDE Plasma, also when they are written into the settings file by hand or were recorded on GNOME; the row says why.
+
+### Quick write on Wayland types again after an unlucky start (thanks @OmiChrome, #409)
+
+- **Dictate only copied the text and Type said "Can't read this app right now", in every app, until a restart.** It happened when the desktop gave Claude the keyboard permission at the same moment as Quick write's helper started: Claude read "ready" and then went back to the older "starting". The newer message now counts.
+
+### Neon Rain backdrop (thanks @Hortenh1x, #411)
+
+- **The rain in the Neon Rain backdrop loops without a sideways jump,** in the bundled scene and in `themes/neon-rain`. The rain tile is skewed by 11 degrees but the loop moved it straight down, so both rain layers jumped about 31 px at the end of every cycle.
+
 ## 2026-12-25
 
 ### Upstream v20.3155.1
