@@ -174,11 +174,19 @@ if ($SeparateData -and (Test-SharedMode)) {
 }
 
 # Install or update the app when this script sits next to app.zip (the
-# release download) or an app\ folder (an unpacked one).
+# release download) or an app\ folder (an unpacked one). Run from the installed
+# folder (the Inno Setup installer puts this script in {app}, next to app\), it
+# only manages shortcuts: -Profile / -RemoveProfile / -Desktop / -ShareOfficialData.
 $SourceZip = Join-Path $PSScriptRoot 'app.zip'
 $SourceDir = Join-Path $PSScriptRoot 'app'
 $HasZip = Test-Path $SourceZip
-if ($HasZip -or (Test-Path (Join-Path $SourceDir 'claude.exe'))) {
+$FromInstallDir = $false
+try {
+  $FromInstallDir = ((Resolve-Path -LiteralPath $PSScriptRoot).Path.TrimEnd('\') -ieq
+    (Resolve-Path -LiteralPath $InstallDir -ErrorAction SilentlyContinue).Path.TrimEnd('\'))
+} catch { $FromInstallDir = $false }
+$InstallSource = (-not $FromInstallDir) -and ($HasZip -or (Test-Path (Join-Path $SourceDir 'claude.exe')))
+if ($InstallSource) {
   Stop-IfRunning
   Write-Host "Installing $AppName to $InstallDir"
   # A zip downloaded from the internet marks every file; clear the mark so
@@ -225,7 +233,7 @@ if ($HasZip -or (Test-Path (Join-Path $SourceDir 'claude.exe'))) {
 }
 
 if ($ProfileName) { Add-Shortcuts $ProfileName }
-if (($ShareOfficialData -or $SeparateData) -and -not ($HasZip -or (Test-Path (Join-Path $SourceDir 'claude.exe')))) { Add-Shortcuts '' }
+if (($ShareOfficialData -or $SeparateData) -and -not $InstallSource) { Add-Shortcuts '' }
 if (Test-SharedMode) {
   Write-Host '  "Claude (Extra)" opens the official Claude app''s data: quit one of the two apps before starting the other.'
 }

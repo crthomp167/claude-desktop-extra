@@ -5,23 +5,25 @@ A portable Windows build of Anthropic's official Claude Desktop with this projec
 - **Profiles**: several separate Claude instances side by side, each with its own sign-in, settings and Claude Code configuration.
 - **Settings → Extra**, with these panels:
   - **Themes**: the [theme engine](themes.md), its bundled palettes and the <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> picker.
-  - **Community**: the opt-in features. They are diff view modes, panel tabs and files quick open (<kbd>Ctrl</kbd>+<kbd>P</kbd>) in the [Code tab](code-tab.md); load large sessions in full; allow non-Anthropic models (3P gateways); the theme picker; developer tools; the [Jira issue tracker](jira-tracker.md) (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>J</kbd>); and the [auto-archive delay](auto-archive-grace.md) after a PR merges or closes.
+  - **Community**: the opt-in features. They are files quick open (<kbd>Ctrl</kbd>+<kbd>P</kbd>) in the [Code tab](code-tab.md); load large sessions in full; allow non-Anthropic models (3P gateways); the theme picker; developer tools; the [Jira issue tracker](jira-tracker.md) (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>J</kbd>); and the [auto-archive delay](auto-archive-grace.md) after a PR merges or closes.
   - **Models**: [custom models](custom-models.md) from other providers in the Code tab's picker.
   - **Anthropic**: [feature flag overrides](feature-flags.md).
+  - **Deployment**: the 1P / 3P switch and the third-party inference configuration ([third-party inference](third-party-inference.md)): run **Chat, Cowork and Code on your own local models** through Ollama or another Anthropic-compatible gateway. Writes the same files as Linux, in `%LOCALAPPDATA%\Claude-3p` (`configLibrary\<id>.json`, `_meta.json`, `claude_desktop_config.json`). Managed settings are read from the registry (`HKLM\SOFTWARE\Policies\Claude`, or `HKCU` when HKLM has none; HKLM values replace every HKCU value) and shown read-only in the panel.
 
 Everything else is Anthropic's Windows app as shipped. Left out because Windows has its own, or they are Linux plumbing:
 
 - the Linux fixes;
 - Computer Use bridges, and with them Escape stops Computer Use (it runs a Linux bridge watcher in place of the X11 Escape grab);
 - window controls, native titlebar and transparent window;
-- the Quick Entry socket and `--toggle`/`--reload-theme` (Windows has its own Quick Entry shortcut; theme files are re-read when they change);
-- the Deployment panel (Windows takes managed settings from the registry, `SOFTWARE\Policies\Claude`).
+- the Quick Entry socket and `--toggle`/`--reload-theme` (Windows has its own Quick Entry shortcut; theme files are re-read when they change).
 
 ## Install
 
-1. Download `claude-desktop-extra-<version>-windows-x64.zip` (or `-arm64`) from a `windows-v<version>` release, or from the artifacts of a **Build Windows** workflow run.
-2. Unzip it and double-click **Install.cmd**. It unpacks the app (`app.zip` in the download) to `%LOCALAPPDATA%\Programs\Claude Desktop Extra` and adds **Claude (Extra)** to the Start Menu. No administrator rights are needed.
-3. Windows may show "Windows protected your PC" for `Install.cmd`: click **More info → Run anyway**. See [Code signing](#code-signing) for why.
+1. Download either:
+   - `claude-desktop-extra-<version>-windows-x64-setup.exe` (or `-arm64`) - the installer. Run it: it installs per user to `%LOCALAPPDATA%\Programs\Claude Desktop Extra` (no administrator rights), adds **Claude (Extra)** to the Start Menu (and optionally the desktop), registers an uninstaller under Settings → Apps, and keeps your data on update and uninstall. The profile commands below (`Install.cmd -Profile work` etc.) work from the installed folder; or
+   - `claude-desktop-extra-<version>-windows-x64.zip` (or `-arm64`) - the portable build. Unzip it and double-click **Install.cmd**: it unpacks the app (`app.zip` in the download) to the same folder and adds **Claude (Extra)** to the Start Menu.
+   Both are built from a `windows-v<version>` release, or from the artifacts of a **Build Windows** workflow run.
+2. Windows may show "Windows protected your PC" for the installer or `Install.cmd`: click **More info → Run anyway**. See [Code signing](#code-signing) for why.
 
 The app ships zipped inside the download because its deepest files are about 100 characters below the app folder. Unzipped by Explorer under a download folder, they can pass Windows' 260-character path limit ("Error 0x80010135: Path too long"); the installer unpacks them under its own short folder instead.
 
@@ -69,6 +71,25 @@ Identical to Linux ([custom-models.md](custom-models.md)), with the Windows path
 
 Since Claude Code 2.1.339 the CLI loads no preload, so the routing runs in the app itself. A local forwarder (upstream's `js/custom_models_gateway.js`) listens on `127.0.0.1` behind a random secret path, and each local Code session gets `ANTHROPIC_BASE_URL=http://127.0.0.1:<port>/<secret>`. A space in the user folder no longer matters. When the forwarder is up, `claude-patches.log` shows `routing: local forwarder listening (127.0.0.1)`.
 
+## Local models in Chat, Cowork and Code (3P mode)
+
+Custom models (above) appear in the Code tab next to Claude's models. To run **every** tab of a profile on a local model - Chat, Cowork and Code - without a claude.ai login, use **Settings → Extra → Deployment** with [Ollama](https://ollama.com) (or any Anthropic-compatible local server) as the third-party gateway. This is the same route as the Linux [Ollama recipe](cookbook/ollama.md#chat-cowork-and-code-on-ollama-3p-mode), with the Windows paths:
+
+1. Install Ollama for Windows and give it a large context (its settings' context slider, or `OLLAMA_CONTEXT_LENGTH=64000` before starting it); pull a tool-capable model (`qwen3-coder`, `gpt-oss:20b`, `glm-4.7-flash`, ...).
+2. Open **Settings → Extra → Deployment**. Under *Inference & connection* set:
+   - **Inference provider**: `gateway`
+   - **Gateway base URL**: `http://localhost:11434` (no `/v1`)
+   - **Gateway API key**: any value, for example `ollama` (Ollama ignores it; the app starts no session without one)
+   - **Gateway auth scheme**: `bearer`
+   - **Model list**: the model names exactly as `ollama list` prints them, one per line (or turn on **Model discovery**)
+   - **Desktop home**: `no-vm` (Chat without the Cowork VM; about half the request size - recommended for a local model)
+   - **Stream idle timeout (s)**: `1800` on slow hardware
+3. Flip the switch at the top to **3P** and restart when the page asks.
+4. In 3P mode open **Settings → Extra → Community**, group *Models and 3P*, turn on **Allow non-Anthropic models**, and restart again.
+5. Open a new chat and pick the model in the composer. The Deployment page shows the context Ollama really loaded the model with under **Gateway base URL** after the first message; below 32,000 tokens it warns.
+
+The panel writes the configuration to `%LOCALAPPDATA%\Claude-3p\configLibrary\<id>.json`, its index to `_meta.json`, and the 1P/3P choice to `%LOCALAPPDATA%\Claude-3p\claude_desktop_config.json`. A named profile pins its own data folder and ignores the 3P folder switch. Upstream's **Developer → Configure Third-Party Inference** wizard writes the same files. If an administrator deploys managed settings in the registry (`HKLM\SOFTWARE\Policies\Claude`, or `HKCU` when HKLM has no values), the registry policy replaces the local configuration and the panel shows it read-only. Hardware and model requirements are the same as on Linux: a GPU, a model that supports tool calling, and enough context (see [What to expect in 3P mode](cookbook/ollama.md#what-to-expect-in-3p-mode)).
+
 ## Settings files
 
 The extras keep their settings in the profile folder (`%APPDATA%\Claude`, or `%APPDATA%\Claude-<name>`):
@@ -99,7 +120,10 @@ Save hand-edited files as **UTF-8 without a byte-order mark**: Notepad's default
 scripts/windows/build-windows.sh                    # current release, x64
 scripts/windows/build-windows.sh --arch arm64
 scripts/windows/build-windows.sh --nupkg AnthropicClaude-3.6556.2-full.nupkg --sha1 <SHA1>
+scripts/windows/build-windows.sh --installer        # also the Inno Setup setup.exe (needs ISCC.exe, Inno Setup 6.3+)
 ```
+
+The installer is `packaging/windows/claude-desktop-extra.iss` (Inno Setup, compiled by `--installer` or the Build Windows workflow's installer job on a Windows runner): per-user install into the same folder as `Install.cmd`, Start Menu entry, optional desktop icon, uninstaller; it packs the same patched app tree as `app.zip`.
 
 Needs Node 24+, Nim with the `regex` package, `asar` (or `npx`), `curl`, `unzip` and `zip`. The **Build Windows** workflow (`.github/workflows/build-windows.yml`) builds both architectures, boots each on a Windows runner of its own architecture (x64 on `windows-latest`, arm64 on `windows-11-arm`) with a test profile (checking that the patched bundle loads and logs its startup lines), and publishes a release when run with `publish`.
 
