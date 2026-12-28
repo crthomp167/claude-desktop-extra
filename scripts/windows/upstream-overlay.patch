@@ -34,7 +34,7 @@ index 5739c4d..a3449ac 100644
    var _electron = require("electron");
    var _URL = require("url").URL;
 diff --git a/js/extra_settings_main.js b/js/extra_settings_main.js
-index 581197e..e48761b 100644
+index 581197e..2fdf345 100644
 --- a/js/extra_settings_main.js
 +++ b/js/extra_settings_main.js
 @@ -556,7 +556,7 @@
@@ -75,28 +75,18 @@ index 581197e..e48761b 100644
      };
    }
  
-@@ -1746,10 +1752,115 @@
+@@ -1746,10 +1752,165 @@
      return "";
    }
  
-+  // Windows: read the policy values of one hive with reg.exe (the app has no
-+  // registry reader we can reach from here). Returns { values: {name: value} }
-+  // or { error }. reg.exe exits 1 when the key does not exist.
-+  function __cdbEx_winRegValues(hive) {
-+    var cp;
-+    try { cp = require("child_process"); } catch (e) { return { error: "child_process unavailable" }; }
-+    var out;
-+    try {
-+      out = cp.execFileSync("reg.exe", ["query", hive + "\\" + __cdbEx_WIN_POLICY_KEY], {
-+        encoding: "utf8", timeout: 4000, windowsHide: true, stdio: ["ignore", "pipe", "pipe"]
-+      });
-+    } catch (e) {
-+      var stderr = e && e.stderr ? String(e.stderr) : "";
-+      if (e && e.status === 1 && /unable to find|not find/i.test(stderr)) return { values: {} };
-+      return { error: "cannot read " + hive + "\\" + __cdbEx_WIN_POLICY_KEY + ": " + ((e && e.message) || String(e)) };
-+    }
++  // Parse `reg.exe query <key>` output into { valueName: typed value }. Each
++  // value line is "    Name    REG_TYPE    Data" (the separator is four
++  // spaces; an empty value has no data column). Values are typed by the
++  // schema kind of the key: REG_DWORD 0/1 for bool keys, JSON text for lists,
++  // a number for int/num keys.
++  function __cdbEx_parseRegQuery(text) {
 +    var values = {};
-+    String(out || "").split(/\r?\n/).forEach(function (line) {
++    String(text || "").split(/\r?\n/).forEach(function (line) {
 +      var m = /^\s{4}(\S+)\s{4}(REG_[A-Z_]+)(?:\s{4}(.*))?$/.exec(line);
 +      if (!m) return;
 +      var name = m[1], type = m[2], data = m[3] === undefined ? "" : m[3];
@@ -122,18 +112,78 @@ index 581197e..e48761b 100644
 +      }
 +      values[name] = v;
 +    });
-+    return { values: values };
++    return values;
++  }
++
++  // Windows: read the policy values of one hive with reg.exe, ASYNC (this
++  // module never runs a child process synchronously: the main process must not
++  // block). The app has no registry reader we can reach from here. reg.exe
++  // exits 1 when the key does not exist. Calls done({ values: {...} }) or
++  // done({ error: "..." }).
++  function __cdbEx_winRegValues(hive, done) {
++    var cp;
++    try { cp = require("child_process"); } catch (e) { done({ error: "child_process unavailable" }); return; }
++    try {
++      cp.execFile("reg.exe", ["query", hive + "\\" + __cdbEx_WIN_POLICY_KEY], {
++        encoding: "utf8", timeout: 4000, windowsHide: true
++      }, function (err, stdout, stderr) {
++        if (err) {
++          if (err.code === 1 && /unable to find|not find/i.test(String(stderr || ""))) {
++            done({ values: {} });
++            return;
++          }
++          done({ error: "cannot read " + hive + "\\" + __cdbEx_WIN_POLICY_KEY + ": " + (err.message || String(err)) });
++          return;
++        }
++        done({ values: __cdbEx_parseRegQuery(stdout) });
++      });
++    } catch (e) {
++      done({ error: "cannot read " + hive + "\\" + __cdbEx_WIN_POLICY_KEY + ": " + ((e && e.message) || String(e)) });
++    }
++  }
++
++  // The last reg.exe read, filled by __cdbEx_winPolicyRefresh() (async, once
++  // per cdb-deploy:* call on Windows) and read synchronously by
++  // __cdbEx_winPolicy().
++  var __cdbEx_winPolicyCache = null;
++
++  function __cdbEx_winPolicyRefresh() {
++    if (process.platform !== "win32") return Promise.resolve();
++    return new Promise(function (resolve) {
++      var left = 2;
++      var out = {};
++      function one(hive) {
++        __cdbEx_winRegValues(hive, function (r) {
++          out[hive] = r;
++          left--;
++          if (left === 0) {
++            __cdbEx_winPolicyCache = out;
++            resolve();
++          }
++        });
++      }
++      one("HKCU");
++      one("HKLM");
++    });
++  }
++
++  // Run fn once the registry policy cache is fresh. Sync on Linux/macOS (the
++  // deploy handlers stay plain functions there); a Promise on Windows.
++  function __cdbEx_whenPolicyReady(fn) {
++    if (process.platform !== "win32") return fn();
++    return __cdbEx_winPolicyRefresh().then(fn);
 +  }
 +
 +  // Windows managed policy: HKLM values, when any are present, replace every
 +  // HKCU value (upstream's rule). Unknown value names do not discard the known
 +  // ones the way an unknown key does in the Linux managed file. The parsed
 +  // configuration stays here (it may hold a gateway key): the page receives the
-+  // state without values.
++  // state without values. Reads the cache; deploy handlers refresh it first.
 +  function __cdbEx_winPolicy() {
 +    var out = { present: false, usable: false, hive: "", keys: [], cfg: {}, unknown: [], error: "" };
-+    var hkcu = __cdbEx_winRegValues("HKCU");
-+    var hklm = __cdbEx_winRegValues("HKLM");
++    var cache = __cdbEx_winPolicyCache || {};
++    var hkcu = cache.HKCU || { values: {} };
++    var hklm = cache.HKLM || { values: {} };
 +    if (!hkcu.values && !hklm.values) {
 +      out.error = hklm.error || hkcu.error || "cannot read the policy key";
 +      return out;
@@ -191,7 +241,7 @@ index 581197e..e48761b 100644
      var out = { present: false, usable: false, keys: [], provider: null, locksSignIn: false,
        policyMode: "any", error: "" };
      var st;
-@@ -2093,7 +2204,7 @@
+@@ -2093,7 +2254,7 @@
        case "deploy-mode": return d.modeFile;
        case "deploy-meta": return d.metaFile;
        case "deploy-lib": return d.libDir;
@@ -200,7 +250,7 @@ index 581197e..e48761b 100644
        default: return "";
      }
    }
-@@ -5492,11 +5603,11 @@
+@@ -5492,11 +5653,11 @@
          return { ok: true, mode: null, expected: cleared.expected, path: s.paths.modeFile };
        }
        if (mode === "1p" && s.policyMode === "3p") {
@@ -214,7 +264,7 @@ index 581197e..e48761b 100644
            " sets deploymentMode \"1p\" (Claude.ai only), which overrides this switch - 3P cannot be selected here" };
        }
        if (mode === "3p" && s.source === "none") {
-@@ -5521,7 +5632,7 @@
+@@ -5521,7 +5682,7 @@
        if (entry.lock) return { ok: false, error: key + " is read-only here: " + entry.lock };
        var state = __cdbEx_deployState();
        if (!state.editable) {
@@ -223,7 +273,7 @@ index 581197e..e48761b 100644
            " is active and replaces the local configuration - edit that file instead" };
        }
        var coerced = __cdbEx_deployCoerce(entry, value);
-@@ -5549,7 +5660,7 @@
+@@ -5549,7 +5710,7 @@
      "cdb-deploy:clear": function () {
        var state = __cdbEx_deployState();
        if (!state.editable) {
@@ -232,7 +282,7 @@ index 581197e..e48761b 100644
            " is active and replaces the local configuration - edit that file instead" };
        }
        if (!state.local.present) return { ok: true, cleared: 0, unchanged: true };
-@@ -5600,8 +5711,7 @@
+@@ -5600,8 +5761,7 @@
        var s = __cdbEx_deployState();
        var cfg = null;
        if (s.source === "managed") {
@@ -242,7 +292,7 @@ index 581197e..e48761b 100644
        } else if (s.source === "local") {
          cfg = s.local.values;
        }
-@@ -5638,7 +5748,7 @@
+@@ -5638,7 +5798,7 @@
        }
        var state = __cdbEx_deployState();
        if (!state.editable) {
@@ -251,7 +301,7 @@ index 581197e..e48761b 100644
            " is active and replaces the local configuration - edit that file instead" };
        }
        var parsed;
-@@ -5960,8 +6070,6 @@
+@@ -5960,8 +6120,6 @@
          __cdbEx_handlers[ch] = function () { return { ok: false, error: "Code session instructions are Linux only" }; };
        } else if (ch.indexOf("cdb-tray:") === 0) {
          __cdbEx_handlers[ch] = function () { return { ok: false, error: "the tray icon switch is Linux only" }; };
@@ -260,6 +310,27 @@ index 581197e..e48761b 100644
        } else if (ch.indexOf("cdb-autofix-merge-ready:") === 0) {
          __cdbEx_handlers[ch] = function () { return { ok: false, error: "the Auto-fix ready-to-merge wake is Linux only" }; };
        } else if (ch.indexOf("cdb-session-start:") === 0) {
+@@ -5984,7 +6142,19 @@
+     if (_ipc) {
+       Object.keys(__cdbEx_handlers).forEach(function (ch) {
+         try { _ipc.removeHandler(ch); } catch (e) {}
+-        _ipc.handle(ch, __cdbEx_guard(__cdbEx_handlers[ch]));
++        var h = __cdbEx_handlers[ch];
++        if (ch.indexOf("cdb-deploy:") === 0) {
++          // The deployment handlers read the Windows registry policy first:
++          // async on Windows (a Promise the page's invoke awaits), sync
++          // elsewhere.
++          var inner = h;
++          h = function () {
++            var args = arguments;
++            return __cdbEx_whenPolicyReady(function () { return inner.apply(null, args); });
++          };
++          if (inner.__cdbExWithSender === true) h.__cdbExWithSender = true;
++        }
++        _ipc.handle(ch, __cdbEx_guard(h));
+       });
+     } else {
+       __cdbEx_log("ipcMain unavailable; the Extra settings page cannot be served");
 diff --git a/js/extra_settings_page.js b/js/extra_settings_page.js
 index 8012629..ba547c0 100644
 --- a/js/extra_settings_page.js
@@ -1319,7 +1390,7 @@ index 406b6a1..33c1ce4 100644
  const temp = fs.mkdtempSync(join(os.tmpdir(), "cdb-jira-send-"));
  const repo = join(temp, "repo"), link = join(temp, "repo-link"), plainDir = join(temp, "plain");
 diff --git a/scripts/tests/core/test-deployment-main.mjs b/scripts/tests/core/test-deployment-main.mjs
-index 3b3c2c2..6f61a57 100644
+index 3b3c2c2..2178c1f 100644
 --- a/scripts/tests/core/test-deployment-main.mjs
 +++ b/scripts/tests/core/test-deployment-main.mjs
 @@ -842,5 +842,104 @@ section("[17] cdb-deploy:ollama: loopback gateways only, the address from the st
@@ -1330,7 +1401,7 @@ index 3b3c2c2..6f61a57 100644
 +section("[18] Windows: %LOCALAPPDATA%\\Claude-3p and the registry policy");
 +{
 +  const cp = require2("child_process");
-+  const realExec = cp.execFileSync;
++  const realExec = cp.execFile;
 +  const realPlatform = Object.getOwnPropertyDescriptor(process, "platform");
 +  const realLocal = process.env.LOCALAPPDATA;
 +  const local = mkdtempSync(join(tmpdir(), "cdb-localappdata-"));
@@ -1339,19 +1410,19 @@ index 3b3c2c2..6f61a57 100644
 +  try {
 +    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
 +    process.env.LOCALAPPDATA = local;
-+    cp.execFileSync = (file, args) => {
++    cp.execFile = (file, args, opts, cb) => {
 +      calls.push(file + " " + args.join(" "));
 +      const hive = String(args[1]).split("\\")[0];
 +      if (regOut[hive] === null) {
 +        const e = new Error("Command failed: reg query");
-+        e.status = 1;
-+        e.stderr = "ERROR: The system was unable to find the specified registry key or value.";
-+        throw e;
++        e.code = 1;
++        setImmediate(() => cb(e, "", "ERROR: The system was unable to find the specified registry key or value."));
++        return;
 +      }
-+      return regOut[hive];
++      setImmediate(() => cb(null, regOut[hive], ""));
 +    };
 +    const p = install();
-+    const r = p.call("cdb-deploy:read");
++    const r = await p.call("cdb-deploy:read");
 +    ok(r.ok === true, "cdb-deploy:read answers on Windows");
 +    ok(r.paths.threePDir === join(local, "Claude-3p"),
 +       "the 3P folder is %LOCALAPPDATA%\\Claude-3p", r.paths.threePDir);
@@ -1377,7 +1448,7 @@ index 3b3c2c2..6f61a57 100644
 +      "    inferenceModels    REG_SZ    [\"qwen3-coder\",\"qwen3.5:4b\"]",
 +      ""
 +    ].join("\r\n");
-+    let w = p.call("cdb-deploy:read");
++    let w = await p.call("cdb-deploy:read");
 +    ok(w.managed.present === true && w.managed.usable === true && w.managed.hive === "HKCU",
 +       "an HKCU policy is read", JSON.stringify(w.managed));
 +    ok(w.managed.provider === "gateway" && w.managed.policyMode === "any" && w.source === "managed",
@@ -1393,7 +1464,7 @@ index 3b3c2c2..6f61a57 100644
 +      "    disableDeploymentModeChooser    REG_DWORD    0x1",
 +      ""
 +    ].join("\r\n");
-+    w = p.call("cdb-deploy:read");
++    w = await p.call("cdb-deploy:read");
 +    ok(w.managed.policyMode === "3p" && w.managed.locksSignIn === true,
 +       "REG_DWORD 0x1 -> true: disableDeploymentModeChooser pins 3P", JSON.stringify(w.managed));
 +
@@ -1405,21 +1476,21 @@ index 3b3c2c2..6f61a57 100644
 +      "    chatTabEnabled    REG_DWORD    0x0",
 +      ""
 +    ].join("\r\n");
-+    w = p.call("cdb-deploy:read");
++    w = await p.call("cdb-deploy:read");
 +    ok(w.managed.hive === "HKLM" && w.managed.policyMode === "3p" && w.managed.locksSignIn === true,
 +       "HKLM replaces HKCU and pins 3P", JSON.stringify(w.managed));
 +
 +    // With no registry policy, a write creates the library under %LOCALAPPDATA%\Claude-3p.
 +    regOut.HKLM = null; regOut.HKCU = null;
-+    const w2 = p.call("cdb-deploy:set", "inferenceProvider", "gateway");
++    const w2 = await p.call("cdb-deploy:set", "inferenceProvider", "gateway");
 +    ok(w2.ok === true, "cdb-deploy:set writes on Windows", JSON.stringify(w2));
 +    ok(existsSync(join(local, "Claude-3p", "configLibrary", "_meta.json")),
 +       "the config library is created under %LOCALAPPDATA%\\Claude-3p");
-+    const after = p.call("cdb-deploy:read");
++    const after = await p.call("cdb-deploy:read");
 +    ok(after.local.present === true && after.local.values.inferenceProvider === "gateway" && after.expected === "3p",
 +       "the written config is read back and selects 3P");
 +  } finally {
-+    cp.execFileSync = realExec;
++    cp.execFile = realExec;
 +    Object.defineProperty(process, "platform", realPlatform);
 +    if (realLocal === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = realLocal;
 +  }
