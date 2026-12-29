@@ -138,7 +138,7 @@ jobs:
           retention-days: 14
 
   smoke-test:
-    needs: build
+    needs: [build, installer]
     # Each architecture boots on its own Windows: arm64 on GitHub's Windows 11
     # Arm runner (free for public repositories).
     strategy:
@@ -156,6 +156,27 @@ jobs:
         with:
           name: windows-${{ matrix.arch }}
           path: dist
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-installers
+          path: installers
+
+      - name: Installer smoke (${{ matrix.arch }})
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Get-ChildItem installers -Filter "*-windows-${{ matrix.arch }}-setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $setup) { throw "no installer for ${{ matrix.arch }}" }
+          $p = Start-Process -FilePath $setup.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "setup.exe exited $($p.ExitCode)" }
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\Claude Desktop Extra\app\claude.exe'
+          if (-not (Test-Path $exe)) { throw "installer did not install $exe" }
+          $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Claude Desktop Extra\Claude (Extra).lnk'
+          if (-not (Test-Path $lnk)) { throw "installer made no Start Menu shortcut: $lnk" }
+          $uninst = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Programs\Claude Desktop Extra') -Filter 'unins*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $uninst) { throw 'installer registered no uninstaller' }
+          Write-Host "installer smoke ok: $($setup.Name)"
 
       - name: Install and boot a test profile
         shell: pwsh
@@ -187,9 +208,7 @@ jobs:
             '[CustomThemes] Active theme: nord',
             '[ThemePicker] Ctrl+Shift+T armed',
             '[cdb-devtools] installed',
-            '[DiffViews] installed (main)',
             '[files-quick-open] installed (main)',
-            '[panel-tabs] installed (main)',
             '[transcript-limits] installed (main)',
             '[cdb-jira] installed; switch',
             '[archive-grace] installed (main)',
@@ -210,9 +229,50 @@ jobs:
           Get-Process claude -ErrorAction SilentlyContinue | Stop-Process -Force
           Write-Host 'claude.exe booted the patched bundle under profile ci'
 
+  installer:
+    # Inno Setup installer (packaging/windows/claude-desktop-extra.iss) for both
+    # architectures, compiled on a Windows runner from the built zips' app.zip
+    # (the same patched app tree). Inno Setup 6.3+ builds an arm64 installer
+    # from any Windows host.
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cands = @('C:\Program Files (x86)\Inno Setup 6\ISCC.exe', 'C:\Program Files\Inno Setup 6\ISCC.exe',
+            (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'))
+          if (-not ($cands | Where-Object { Test-Path $_ })) {
+            choco install innosetup --no-progress -y
+          }
+          if (-not ($cands | Where-Object { Test-Path $_ })) { throw 'ISCC.exe not found after installing Inno Setup' }
+          $cands | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+      - name: Build installers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./scripts/windows/build-installer.ps1 -Dist dist
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-installers
+          path: |
+            dist/*setup.exe
+            dist/*setup.exe.sha256
+          retention-days: 14
+
   publish:
     if: ${{ inputs.publish }}
-    needs: [build, smoke-test]
+    needs: [build, smoke-test, installer]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -229,13 +289,13 @@ jobs:
         run: |
           set -euo pipefail
           tag="windows-v${VERSION}"
-          notes="Portable Windows 11 build of Claude Desktop ${VERSION} with the claude-desktop-extra extras: profiles, themes, custom models, Code tab extras and more (Settings > Extra). Unzip and run Install.cmd. See docs/windows.md."
+          notes="Portable Windows 11 build of Claude Desktop ${VERSION} with the claude-desktop-extra extras: profiles, themes, custom models, local models in Chat/Cowork/Code via Settings > Extra > Deployment, Code tab extras and more. Run the setup.exe installer, or unzip the zip and run Install.cmd. See docs/windows.md."
           if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$tag" -R "$GITHUB_REPOSITORY" --clobber dist/*.zip dist/*.sha256
+            gh release upload "$tag" -R "$GITHUB_REPOSITORY" --clobber dist/*.zip dist/*.sha256 dist/*setup.exe dist/*setup.exe.sha256
           else
             # --latest=false: "Latest" stays the Linux release, which the
             # pacman repo (releases/latest/download) and version-check read.
             gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$SHA" --latest=false \
               --title "Claude Desktop Extra for Windows ${VERSION}" --notes "$notes" \
-              dist/*.zip dist/*.sha256
+              dist/*.zip dist/*.sha256 dist/*setup.exe dist/*setup.exe.sha256
           fi

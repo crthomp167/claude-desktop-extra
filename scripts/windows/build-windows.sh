@@ -20,6 +20,11 @@
 # Usage:
 #   scripts/windows/build-windows.sh [--arch x64|arm64] [--version X.Y.Z]
 #                                    [--nupkg FILE --sha1 HEX] [--out DIR]
+#                                    [--installer]
+#   --installer also compiles the Inno Setup installer
+#   (dist/<name>-setup.exe + .sha256) from packaging/windows/claude-desktop-extra.iss.
+#   Needs ISCC.exe (Inno Setup 6.3+): on PATH, or set ISCC to its path. Built on
+#   Windows (Git Bash); on Linux the .iss can be compiled by a Windows CI runner.
 #
 # Needs: curl, unzip, zip, python3, node >= 24 (the bundle uses `await using`),
 # nim + the regex package (to compile the patches), and asar
@@ -40,6 +45,7 @@ VERSION=""
 NUPKG=""
 SHA1=""
 OUT_DIR="$REPO_DIR/dist"
+INSTALLER=0
 
 log() { echo "[build-windows] $*"; }
 die() { echo "[build-windows] ERROR: $*" >&2; exit 1; }
@@ -56,7 +62,8 @@ while [ $# -gt 0 ]; do
         --sha1=*) SHA1="${1#*=}"; shift ;;
         --out) OUT_DIR="${2:?}"; shift 2 ;;
         --out=*) OUT_DIR="${1#*=}"; shift ;;
-        -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
+        --installer) INSTALLER=1; shift ;;
+        -h|--help) sed -n '2,36p' "$0"; exit 0 ;;
         *) die "unknown argument: $1" ;;
     esac
 done
@@ -384,7 +391,7 @@ longest="$(cd "$APP_TREE" && find . -type f | sed 's|^\./||' \
 [ "${longest%%$'\t'*}" -le "$MAX_REL_PATH" ] \
     || die "app path longer than $MAX_REL_PATH characters, too close to Windows' path limit: ${longest#*$'\t'}"
 zip_tree "$STAGE/app.zip" "$APP_TREE" "" .
-rm -rf "$APP_TREE"
+# $APP_TREE stays until after the installer (--installer) has packed it.
 # From the prepared sources: git's bytes (the .ps1 and the README as
 # committed, LF; Install.cmd committed with CRLF), the same on every host - a
 # core.autocrlf=true checkout has CRLF working files, and the README would get
@@ -408,3 +415,32 @@ rm -f "$ZIP"
 zip_tree "$ZIP" "$WORK" .zip "$NAME"
 ( cd "$OUT_DIR" && sha256sum "$NAME.zip" > "$NAME.zip.sha256" )
 log "Built $ZIP ($(du -h "$ZIP" | cut -f1))"
+
+# ---------------------------------------------------------------------------
+# 6. Inno Setup installer (--installer)
+# ---------------------------------------------------------------------------
+if [ "$INSTALLER" = "1" ]; then
+    ISCC_BIN="${ISCC:-}"
+    if [ -z "$ISCC_BIN" ]; then
+        for cand in ISCC ISCC.exe iscc iscc.exe; do
+            if command -v "$cand" >/dev/null 2>&1; then ISCC_BIN="$(command -v "$cand")"; break; fi
+        done
+    fi
+    [ -n "$ISCC_BIN" ] || die "--installer: ISCC.exe (Inno Setup 6.3 or newer) not found; install Inno Setup or set ISCC to its path"
+    [ -f "$PKG_DIR/claude-desktop-extra.iss" ] || die "--installer: missing $PKG_DIR/claude-desktop-extra.iss"
+    # Inno Setup is a Windows program: hand it Windows paths from Git Bash.
+    iscc_path() { if [ "$HOST_WINDOWS" = 1 ]; then cygpath -w "$1"; else printf '%s' "$1"; fi; }
+    log "Compiling the Inno Setup installer"
+    "$ISCC_BIN" \
+        "/DAppVersion=$VERSION" \
+        "/DAppArch=$ARCH" \
+        "/DAppTree=$(iscc_path "$APP_TREE")" \
+        "/DStageDir=$(iscc_path "$STAGE")" \
+        "/DOutputDir=$(iscc_path "$OUT_DIR")" \
+        "/DOutputBaseFilename=$NAME-setup" \
+        "$(iscc_path "$PKG_DIR/claude-desktop-extra.iss")" || die "ISCC failed"
+    [ -f "$OUT_DIR/$NAME-setup.exe" ] || die "ISCC reported success but $OUT_DIR/$NAME-setup.exe is missing"
+    ( cd "$OUT_DIR" && sha256sum "$NAME-setup.exe" > "$NAME-setup.exe.sha256" )
+    log "Built $OUT_DIR/$NAME-setup.exe ($(du -h "$OUT_DIR/$NAME-setup.exe" | cut -f1))"
+fi
+rm -rf "$APP_TREE"

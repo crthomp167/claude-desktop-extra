@@ -1,5 +1,5 @@
 diff --git a/js/allow_non_anthropic_models.js b/js/allow_non_anthropic_models.js
-index dffbee5..1cabb5f 100644
+index 29f10e4..b734f29 100644
 --- a/js/allow_non_anthropic_models.js
 +++ b/js/allow_non_anthropic_models.js
 @@ -34,7 +34,7 @@
@@ -12,7 +12,7 @@ index dffbee5..1cabb5f 100644
      return;
    }
 diff --git a/js/auto_archive_grace_web_main.js b/js/auto_archive_grace_web_main.js
-index da0cf33..6050928 100644
+index 5739c4d..a3449ac 100644
 --- a/js/auto_archive_grace_web_main.js
 +++ b/js/auto_archive_grace_web_main.js
 @@ -15,9 +15,16 @@
@@ -33,76 +33,8 @@ index da0cf33..6050928 100644
  
    var _electron = require("electron");
    var _URL = require("url").URL;
-diff --git a/js/diff_views_main.js b/js/diff_views_main.js
-index 3214c79..93578a6 100644
---- a/js/diff_views_main.js
-+++ b/js/diff_views_main.js
-@@ -97,7 +97,7 @@
-  */
- ;/*__CDB_DIFF_VIEWS__*/(function () {
-   "use strict";
--  if (typeof process === "undefined" || process.platform !== "linux") return;
-+  if (typeof process === "undefined" || (process.platform !== "linux" && process.platform !== "win32")) return;
-   if (globalThis.__cdbDiffViewsMain) return;
-   globalThis.__cdbDiffViewsMain = true;
- 
-@@ -719,6 +719,27 @@
-     return typeof e === "string" && e.indexOf(TRUNCATED_MARK) === 0;
-   }
- 
-+  // Windows: spawn("git") would also find a git.exe planted in the session's
-+  // own folder (Windows searches the cwd before PATH). Like upstream, take
-+  // git.exe only from an absolute PATH entry, resolved once.
-+  var WIN = process.platform === "win32";
-+  var gitBinCache;
-+  function gitBin() {
-+    if (!WIN) return "git";
-+    if (gitBinCache !== undefined) return gitBinCache;
-+    gitBinCache = null;
-+    var dirs = String(process.env.PATH || process.env.Path || "").split(";");
-+    for (var i = 0; i < dirs.length; i++) {
-+      var d = dirs[i].replace(/^"|"$/g, "");
-+      if (!d || !_path.win32.isAbsolute(d)) continue;
-+      var p = _path.win32.join(d, "git.exe");
-+      try { if (_fs.statSync(p).isFile()) { gitBinCache = p; break; } } catch (e) {}
-+    }
-+    return gitBinCache;
-+  }
-+  // Upstream's own Windows git calls run with repo hooks and fsmonitor off.
-+  var WIN_GIT_CONFIG = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor="];
-+
-   // spawn-based collector: manual cap => clean truncation semantics.
-   //
-   // git is the ONE tool of ours treated the way upstream treats it: looked up
-@@ -741,7 +762,15 @@
-     var t = globalThis.__cdbToolPath;
-     var env = Object.assign({}, (t && t.appEnv()) || process.env, extraEnv || {});
-     var child;
--    try { child = _cp.spawn(gitCmd(), args, { cwd: cwd, env: env, stdio: ["ignore", "pipe", "pipe"] }); }
-+    // WIN and gitBin live above this collector; upstream's tool-path harness
-+    // runs the collector on its own, without them.
-+    var win = typeof WIN !== "undefined" && WIN;
-+    var bin = win ? gitBin() : gitCmd();
-+    if (!bin) return cb("git.exe not found on PATH");
-+    try {
-+      child = _cp.spawn(bin, win ? WIN_GIT_CONFIG.concat(args) : args,
-+        { cwd: cwd, env: env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-+    }
-     catch (e) { return cb(String(e && e.message || e)); }
-     var timer = setTimeout(function () { try { child.kill("SIGKILL"); } catch (e) {} }, GIT_TIMEOUT_MS);
-     child.stdout.on("data", function (d) {
-@@ -871,6 +900,9 @@
-   function isSafeRelPath(p) {
-     if (!isNonEmptyString(p)) return false;
-     if (p.charAt(0) === "-" || p.charAt(0) === "/") return false;
-+    // Windows: git reports paths with "/"; a backslash or a drive letter is not
-+    // a repo-relative path it produced.
-+    if (process.platform === "win32" && (p.indexOf("\\") !== -1 || /^[A-Za-z]:/.test(p))) return false;
-     // A NUL cannot survive an argv element and a newline in a path is
-     // pathological; spaces are deliberately ALLOWED, because "my notes.md" is an
-     // ordinary tracked file and rejecting it would drop that one file back to the
 diff --git a/js/extra_settings_main.js b/js/extra_settings_main.js
-index 2bc4ecd..ef77d38 100644
+index 581197e..2fdf345 100644
 --- a/js/extra_settings_main.js
 +++ b/js/extra_settings_main.js
 @@ -556,7 +556,7 @@
@@ -114,7 +46,18 @@ index 2bc4ecd..ef77d38 100644
      globalThis.__cdbAutoArchiveMergeDelayMinutes = function () { return __cdbEx_aagPref().value; };
    }
  
-@@ -740,6 +740,8 @@
+@@ -794,6 +794,10 @@
+ 
+   var __cdbEx_ETC_DIR = "/etc/claude-desktop";
+   var __cdbEx_ETC_FILE = __cdbEx_ETC_DIR + "/managed-settings.json";
++  // Windows managed policy: named values under HKCU\SOFTWARE\Policies\Claude
++  // and HKLM\SOFTWARE\Policies\Claude (upstream's Windows source). Any value
++  // read from HKLM replaces every HKCU value.
++  var __cdbEx_WIN_POLICY_KEY = "SOFTWARE\\Policies\\Claude";
+   var __cdbEx_MODE_KEY = "deploymentMode";
+ 
+   // The policy's mode: "1p" | "3p" | "any" (upstream's Gae).
+@@ -828,6 +832,8 @@
    function __cdbEx_3pDir() {
      var ud = _app.getPath("userData");
      if (process.env.CLAUDE_USER_DATA_DIR) return ud;
@@ -123,7 +66,242 @@ index 2bc4ecd..ef77d38 100644
      return /-3p$/.test(ud) ? ud : ud + "-3p";
    }
  
-@@ -5159,8 +5161,6 @@
+@@ -840,7 +846,7 @@
+       modeFile: _path.join(dir, "claude_desktop_config.json"),
+       libDir: lib,
+       metaFile: _path.join(lib, "_meta.json"),
+-      etcFile: __cdbEx_ETC_FILE
++      etcFile: process.platform === "win32" ? "HKLM\\" + __cdbEx_WIN_POLICY_KEY : __cdbEx_ETC_FILE
+     };
+   }
+ 
+@@ -1746,10 +1752,165 @@
+     return "";
+   }
+ 
++  // Parse `reg.exe query <key>` output into { valueName: typed value }. Each
++  // value line is "    Name    REG_TYPE    Data" (the separator is four
++  // spaces; an empty value has no data column). Values are typed by the
++  // schema kind of the key: REG_DWORD 0/1 for bool keys, JSON text for lists,
++  // a number for int/num keys.
++  function __cdbEx_parseRegQuery(text) {
++    var values = {};
++    String(text || "").split(/\r?\n/).forEach(function (line) {
++      var m = /^\s{4}(\S+)\s{4}(REG_[A-Z_]+)(?:\s{4}(.*))?$/.exec(line);
++      if (!m) return;
++      var name = m[1], type = m[2], data = m[3] === undefined ? "" : m[3];
++      if (name === "(Default)") return;
++      var entry = __cdbEx_deployKey(name);
++      var v = data;
++      if (type === "REG_DWORD") {
++        var n = parseInt(data, 16);
++        if (isNaN(n)) n = Number(data);
++        v = entry && entry.kind === "bool" ? n !== 0 : n;
++      } else if (type === "REG_QWORD") {
++        v = Number(data);
++      } else if (type === "REG_BINARY") {
++        return;
++      } else if (entry && entry.kind === "bool") {
++        if (/^(1|true)$/i.test(data)) v = true;
++        else if (/^(0|false)$/i.test(data)) v = false;
++      } else if (entry && (entry.kind === "lines" || entry.kind === "models" || entry.kind === "json")) {
++        try { v = JSON.parse(data); } catch (e2) {}
++      } else if (entry && (entry.kind === "int" || entry.kind === "num")) {
++        var f = Number(data);
++        if (data.trim() !== "" && !isNaN(f)) v = f;
++      }
++      values[name] = v;
++    });
++    return values;
++  }
++
++  // Windows: read the policy values of one hive with reg.exe, ASYNC (this
++  // module never runs a child process synchronously: the main process must not
++  // block). The app has no registry reader we can reach from here. reg.exe
++  // exits 1 when the key does not exist. Calls done({ values: {...} }) or
++  // done({ error: "..." }).
++  function __cdbEx_winRegValues(hive, done) {
++    var cp;
++    try { cp = require("child_process"); } catch (e) { done({ error: "child_process unavailable" }); return; }
++    try {
++      cp.execFile("reg.exe", ["query", hive + "\\" + __cdbEx_WIN_POLICY_KEY], {
++        encoding: "utf8", timeout: 4000, windowsHide: true
++      }, function (err, stdout, stderr) {
++        if (err) {
++          if (err.code === 1 && /unable to find|not find/i.test(String(stderr || ""))) {
++            done({ values: {} });
++            return;
++          }
++          done({ error: "cannot read " + hive + "\\" + __cdbEx_WIN_POLICY_KEY + ": " + (err.message || String(err)) });
++          return;
++        }
++        done({ values: __cdbEx_parseRegQuery(stdout) });
++      });
++    } catch (e) {
++      done({ error: "cannot read " + hive + "\\" + __cdbEx_WIN_POLICY_KEY + ": " + ((e && e.message) || String(e)) });
++    }
++  }
++
++  // The last reg.exe read, filled by __cdbEx_winPolicyRefresh() (async, once
++  // per cdb-deploy:* call on Windows) and read synchronously by
++  // __cdbEx_winPolicy().
++  var __cdbEx_winPolicyCache = null;
++
++  function __cdbEx_winPolicyRefresh() {
++    if (process.platform !== "win32") return Promise.resolve();
++    return new Promise(function (resolve) {
++      var left = 2;
++      var out = {};
++      function one(hive) {
++        __cdbEx_winRegValues(hive, function (r) {
++          out[hive] = r;
++          left--;
++          if (left === 0) {
++            __cdbEx_winPolicyCache = out;
++            resolve();
++          }
++        });
++      }
++      one("HKCU");
++      one("HKLM");
++    });
++  }
++
++  // Run fn once the registry policy cache is fresh. Sync on Linux/macOS (the
++  // deploy handlers stay plain functions there); a Promise on Windows.
++  function __cdbEx_whenPolicyReady(fn) {
++    if (process.platform !== "win32") return fn();
++    return __cdbEx_winPolicyRefresh().then(fn);
++  }
++
++  // Windows managed policy: HKLM values, when any are present, replace every
++  // HKCU value (upstream's rule). Unknown value names do not discard the known
++  // ones the way an unknown key does in the Linux managed file. The parsed
++  // configuration stays here (it may hold a gateway key): the page receives the
++  // state without values. Reads the cache; deploy handlers refresh it first.
++  function __cdbEx_winPolicy() {
++    var out = { present: false, usable: false, hive: "", keys: [], cfg: {}, unknown: [], error: "" };
++    var cache = __cdbEx_winPolicyCache || {};
++    var hkcu = cache.HKCU || { values: {} };
++    var hklm = cache.HKLM || { values: {} };
++    if (!hkcu.values && !hklm.values) {
++      out.error = hklm.error || hkcu.error || "cannot read the policy key";
++      return out;
++    }
++    var useHklm = !!(hklm.values && Object.keys(hklm.values).length);
++    var vals = useHklm ? hklm.values : (hkcu.values || {});
++    var keys = Object.keys(vals);
++    if (!keys.length) return out;
++    out.present = true;
++    out.hive = useHklm ? "HKLM" : "HKCU";
++    out.keys = keys;
++    keys.forEach(function (k) {
++      if (__cdbEx_deployKey(k)) out.cfg[k] = vals[k];
++      else out.unknown.push(k);
++    });
++    if (out.unknown.length) {
++      out.error = "carries value(s) this build does not know (" + out.unknown.slice(0, 4).join(", ") + ")";
++    }
++    out.usable = Object.keys(out.cfg).length > 0;
++    return out;
++  }
++
++  function __cdbEx_winManagedState() {
++    var p = __cdbEx_winPolicy();
++    var out = { present: p.present, usable: p.usable, keys: p.keys, provider: null, locksSignIn: false,
++      policyMode: "any", error: p.error, registry: true, hive: p.hive };
++    if (!p.usable) return out;
++    out.provider = typeof p.cfg.inferenceProvider === "string" ? p.cfg.inferenceProvider : null;
++    out.policyMode = __cdbEx_policyMode(p.cfg);
++    out.locksSignIn = out.policyMode === "3p";
++    return out;
++  }
++
++  // The configuration the managed policy carries, main-side only (it may hold a
++  // gateway key, so it never goes into the state object the page receives).
++  function __cdbEx_managedCfg() {
++    if (process.platform === "win32") {
++      var p = __cdbEx_winPolicy();
++      return p.usable ? p.cfg : null;
++    }
++    var m = __cdbEx_readJson(__cdbEx_ETC_FILE);
++    return m.value || null;
++  }
++
++  // Where the managed policy lives on this platform (for messages).
++  function __cdbEx_policyLabel() {
++    return process.platform === "win32" ? "HKLM\\" + __cdbEx_WIN_POLICY_KEY + " (or HKCU)" : __cdbEx_ETC_FILE;
++  }
++
+   // The managed file is only reported, never written: it needs root, and when it
+   // is valid it disables the local source completely. Its ownership rules are
+   // upstream's, mirrored here so the page can say WHY it is being ignored.
+   function __cdbEx_managedState() {
++    if (process.platform === "win32") return __cdbEx_winManagedState();
+     var out = { present: false, usable: false, keys: [], provider: null, locksSignIn: false,
+       policyMode: "any", error: "" };
+     var st;
+@@ -2093,7 +2254,7 @@
+       case "deploy-mode": return d.modeFile;
+       case "deploy-meta": return d.metaFile;
+       case "deploy-lib": return d.libDir;
+-      case "managed": return __cdbEx_ETC_FILE;
++      case "managed": return process.platform === "win32" ? "" : __cdbEx_ETC_FILE;
+       default: return "";
+     }
+   }
+@@ -5492,11 +5653,11 @@
+         return { ok: true, mode: null, expected: cleared.expected, path: s.paths.modeFile };
+       }
+       if (mode === "1p" && s.policyMode === "3p") {
+-        return { ok: false, error: "the managed policy in " + __cdbEx_ETC_FILE +
++        return { ok: false, error: "the managed policy in " + __cdbEx_policyLabel() +
+           " pins third-party mode (deploymentMode \"3p\" or disableDeploymentModeChooser), which overrides this switch - 1P cannot be selected here" };
+       }
+       if (mode === "3p" && s.policyMode === "1p") {
+-        return { ok: false, error: "the managed policy in " + __cdbEx_ETC_FILE +
++        return { ok: false, error: "the managed policy in " + __cdbEx_policyLabel() +
+           " sets deploymentMode \"1p\" (Claude.ai only), which overrides this switch - 3P cannot be selected here" };
+       }
+       if (mode === "3p" && s.source === "none") {
+@@ -5521,7 +5682,7 @@
+       if (entry.lock) return { ok: false, error: key + " is read-only here: " + entry.lock };
+       var state = __cdbEx_deployState();
+       if (!state.editable) {
+-        return { ok: false, error: "the managed policy in " + __cdbEx_ETC_FILE +
++        return { ok: false, error: "the managed policy in " + __cdbEx_policyLabel() +
+           " is active and replaces the local configuration - edit that file instead" };
+       }
+       var coerced = __cdbEx_deployCoerce(entry, value);
+@@ -5549,7 +5710,7 @@
+     "cdb-deploy:clear": function () {
+       var state = __cdbEx_deployState();
+       if (!state.editable) {
+-        return { ok: false, error: "the managed policy in " + __cdbEx_ETC_FILE +
++        return { ok: false, error: "the managed policy in " + __cdbEx_policyLabel() +
+           " is active and replaces the local configuration - edit that file instead" };
+       }
+       if (!state.local.present) return { ok: true, cleared: 0, unchanged: true };
+@@ -5600,8 +5761,7 @@
+       var s = __cdbEx_deployState();
+       var cfg = null;
+       if (s.source === "managed") {
+-        var m = __cdbEx_readJson(__cdbEx_ETC_FILE);
+-        cfg = m.value || null;
++        cfg = __cdbEx_managedCfg();
+       } else if (s.source === "local") {
+         cfg = s.local.values;
+       }
+@@ -5638,7 +5798,7 @@
+       }
+       var state = __cdbEx_deployState();
+       if (!state.editable) {
+-        return { ok: false, error: "the managed policy in " + __cdbEx_ETC_FILE +
++        return { ok: false, error: "the managed policy in " + __cdbEx_policyLabel() +
+           " is active and replaces the local configuration - edit that file instead" };
+       }
+       var parsed;
+@@ -5960,8 +6120,6 @@
          __cdbEx_handlers[ch] = function () { return { ok: false, error: "Code session instructions are Linux only" }; };
        } else if (ch.indexOf("cdb-tray:") === 0) {
          __cdbEx_handlers[ch] = function () { return { ok: false, error: "the tray icon switch is Linux only" }; };
@@ -132,30 +310,53 @@ index 2bc4ecd..ef77d38 100644
        } else if (ch.indexOf("cdb-autofix-merge-ready:") === 0) {
          __cdbEx_handlers[ch] = function () { return { ok: false, error: "the Auto-fix ready-to-merge wake is Linux only" }; };
        } else if (ch.indexOf("cdb-session-start:") === 0) {
+@@ -5984,7 +6142,19 @@
+     if (_ipc) {
+       Object.keys(__cdbEx_handlers).forEach(function (ch) {
+         try { _ipc.removeHandler(ch); } catch (e) {}
+-        _ipc.handle(ch, __cdbEx_guard(__cdbEx_handlers[ch]));
++        var h = __cdbEx_handlers[ch];
++        if (ch.indexOf("cdb-deploy:") === 0) {
++          // The deployment handlers read the Windows registry policy first:
++          // async on Windows (a Promise the page's invoke awaits), sync
++          // elsewhere.
++          var inner = h;
++          h = function () {
++            var args = arguments;
++            return __cdbEx_whenPolicyReady(function () { return inner.apply(null, args); });
++          };
++          if (inner.__cdbExWithSender === true) h.__cdbExWithSender = true;
++        }
++        _ipc.handle(ch, __cdbEx_guard(h));
+       });
+     } else {
+       __cdbEx_log("ipcMain unavailable; the Extra settings page cannot be served");
 diff --git a/js/extra_settings_page.js b/js/extra_settings_page.js
-index 14f9bb9..36d77e8 100644
+index 8012629..ba547c0 100644
 --- a/js/extra_settings_page.js
 +++ b/js/extra_settings_page.js
-@@ -618,12 +618,12 @@
+@@ -626,12 +626,14 @@
      { kind: "flags", label: "Anthropic", icon: ICON_FLAGS, tooltip: "Anthropic Features" },
      { kind: "deploy", label: "Deployment", icon: ICON_DEPLOY }
    ];
 -  // On Windows (a downstream Windows build of this patch set) only custom
 -  // models is carried: the other panels drive Linux-only patches or Linux
--  // paths (/etc/claude-desktop) that do not exist there. Computer Use is one of
--  // them: every cdb-cu-status / cdb-cubg / cdb-cu-ax / cdb-cu-ask channel answers "Linux
--  // only" on win32, so the page would hold nothing.
+-  // paths (/etc/claude-desktop) that do not exist there. Cowork (Linux) and
+-  // Computer Use are among them: every cdb-cu-status / cdb-cubg / cdb-cu-ax /
+-  // cdb-cu-ask channel answers "Linux only" on win32, so both would hold nothing.
 -  var WINDOWS_NAV = { models: true };
-+  // On Windows (a downstream Windows build of this patch set) the Deployment
-+  // panel is left out: it reads and writes /etc/claude-desktop, while Windows
-+  // takes managed settings from the registry (SOFTWARE\Policies\Claude).
-+  // Computer Use is left out too: every cdb-cu-status / cdb-cubg / cdb-cu-ax /
-+  // cdb-cu-ask channel answers "Linux only" on win32, so the page would hold nothing.
-+  var WINDOWS_NAV = { themes: true, features: true, models: true, flags: true };
++  // On Windows (a downstream Windows build of this patch set) the panels
++  // carried are themes, community features, models, Anthropic flags and
++  // Deployment. Cowork (Linux), Computer Use and Custom Shortcuts are left
++  // out: every cdb-cu-status / cdb-cubg / cdb-cu-ax / cdb-cu-ask channel
++  // answers "Linux only" on win32, so they would hold nothing. Deployment
++  // works on Windows: the 3P folder is %LOCALAPPDATA%\Claude-3p and managed
++  // settings come from the registry (SOFTWARE\Policies\Claude).
++  var WINDOWS_NAV = { themes: true, features: true, models: true, flags: true, deploy: true };
    if (/^Win/.test((typeof navigator !== "undefined" && navigator.platform) || "")) {
      NAV_ITEMS = NAV_ITEMS.filter(function (it) { return WINDOWS_NAV[it.kind] === true; });
    }
-@@ -3232,8 +3232,8 @@
+@@ -3326,8 +3328,8 @@
    function restartButton() {
      var restart = el("button", "cdbx-btn", "Restart now");
      restart.type = "button";
@@ -166,7 +367,7 @@ index 14f9bb9..36d77e8 100644
      restart.addEventListener("click", function () {
        restart.disabled = true;
        restart.textContent = "Restarting...";
-@@ -4527,6 +4527,28 @@
+@@ -4610,6 +4612,28 @@
        renderCuEscapeAbortRow
      ] }
    ];
@@ -175,7 +376,7 @@ index 14f9bb9..36d77e8 100644
 +  // its own caption buttons), and a row added upstream stays hidden here until
 +  // its patch is ported and listed. A group left with no row is dropped.
 +  if (/^Win/.test((typeof navigator !== "undefined" && navigator.platform) || "")) {
-+    var WINDOWS_ROWS = [renderDiffViewsRow, renderPanelTabsRow, renderFilesQuickOpenRow, renderCustomModelsRow,
++    var WINDOWS_ROWS = [renderFilesQuickOpenRow, renderCustomModelsRow,
 +      renderAllowNonAnthropicModelsRow, renderTranscriptLimitsRow, renderThemePickerRow, renderDevToolsRow,
 +      renderAutoArchiveGraceRow, renderJiraTrackerRow];
 +    var keepWindowsRows = function (items) {
@@ -195,7 +396,7 @@ index 14f9bb9..36d77e8 100644
  
    function renderFeatures(panel, target) {
      clear(panel);
-@@ -5139,7 +5161,7 @@
+@@ -5222,7 +5246,7 @@
        host.appendChild(rcRow);
  
        var files = el("div", "cdbx-note cdbx-models-files",
@@ -204,7 +405,7 @@ index 14f9bb9..36d77e8 100644
          "Routing changes (a key, a model, a provider) reach open sessions at once. " +
          "New models show in the picker after the Code tab reloads. Sub-agent types, the default sub-agent " +
          "model, the small/fast model and the system-prompt line are handed to each session as it opens. A " +
-@@ -5462,7 +5484,7 @@
+@@ -5545,7 +5569,7 @@
        var keyStored = !!(existing && existing.keyOk && existing.keySource !== "none");
        var key = field(form, "API key", input("password", "", keyStored ? "stored - type to replace"
            : existing && existing.noKey ? "none needed - type one only if the endpoint wants it" : "API key"),
@@ -213,7 +414,7 @@ index 14f9bb9..36d77e8 100644
        var noKey = field(form, "This endpoint needs no API key", checkbox(!!(existing && existing.noKey)),
          "On for a server that takes requests without a key (Ollama and other local servers): no key is sent and " +
          "none is asked for. A key typed above is still stored and sent.");
-@@ -5988,9 +6010,8 @@
+@@ -6261,9 +6285,8 @@
      var notice = el("div", "cdbx-notice");
      notice.appendChild(el("div", "cdbx-notice-title", "Changes here require a restart of Claude Desktop"));
      notice.appendChild(el("div", "cdbx-notice-body",
@@ -225,7 +426,75 @@ index 14f9bb9..36d77e8 100644
      var restart = restartButton();
      notice.appendChild(restart);
      panel.appendChild(notice);
-@@ -7559,6 +7580,15 @@
+@@ -6576,9 +6599,8 @@
+     var notice = el("div", "cdbx-notice cdbx-info cdbx-hide");
+     notice.appendChild(el("div", "cdbx-notice-title", "Restart Claude Desktop to switch"));
+     notice.appendChild(el("div", "cdbx-notice-body",
+-      "The mode is chosen at startup, before any window exists. Quitting and reopening from your " +
+-      "desktop launcher is the cleanest way: \"Restart now\" relaunches the app directly and so skips " +
+-      "the launcher's systemd scope and environment."));
++      "The mode is chosen at startup, before any window exists: use \"Restart now\", or quit Claude " +
++      "Desktop (tray icon, Quit) and start it again."));
+     var restart = restartButton();
+     notice.appendChild(restart);
+     panel.appendChild(notice);
+@@ -6587,7 +6609,8 @@
+       Object.keys(segButtons).forEach(function (mode) {
+         segButtons[mode].setAttribute("aria-pressed", expected === mode ? "true" : "false");
+       });
+-      var from = state.source === "managed" ? "the managed policy file"
++      var from = state.source === "managed"
++        ? (state.managed && state.managed.registry ? "the Windows registry policy" : "the managed policy file")
+         : state.source === "local" ? "the stored configuration"
+         : "no stored configuration";
+       nextLine.textContent = "Next start: " + modeName(expected) + " - decided from " + from +
+@@ -6641,7 +6664,8 @@
+     var managed = state.managed || {};
+     if (managed.present && managed.usable) {
+       var box = el("div", "cdbx-notice cdbx-info");
+-      box.appendChild(el("div", "cdbx-notice-title", "A managed policy file is active"));
++      box.appendChild(el("div", "cdbx-notice-title", managed.registry
++        ? "A managed policy is active (Windows registry)" : "A managed policy file is active"));
+       box.appendChild(el("div", "cdbx-notice-body",
+         state.paths.etcFile + " is valid and replaces the local configuration entirely" +
+         (managed.provider ? " (provider: " + managed.provider + ")" : "") + ". " +
+@@ -6653,7 +6677,8 @@
+       panel.appendChild(box);
+     } else if (managed.present) {
+       var warn = el("div", "cdbx-notice");
+-      warn.appendChild(el("div", "cdbx-notice-title", "The managed policy file is being ignored"));
++      warn.appendChild(el("div", "cdbx-notice-title", managed.registry
++        ? "The managed policy is being ignored" : "The managed policy file is being ignored"));
+       warn.appendChild(el("div", "cdbx-notice-body",
+         state.paths.etcFile + " " + (managed.error || "could not be read") +
+         ". The local configuration below is used instead."));
+@@ -6782,7 +6807,7 @@
+ 
+     function rowNote(entry, value) {
+       if (entry.lock) return "read-only: " + entry.lock;
+-      if (readOnly) return "read-only while the managed policy file is active";
++      if (readOnly) return "read-only while the " + (managed.registry ? "managed registry policy" : "managed policy file") + " is active";
+       if (isSet(value)) {
+         if (entry.kind === "secret") return "stored - type a new value to replace it";
+         return "set in this configuration";
+@@ -7122,8 +7147,14 @@
+     panel.appendChild(pathRow("Configuration",
+       state.local.file || state.paths.libDir, "deploy-config"));
+     panel.appendChild(pathRow("Deployment mode", state.paths.modeFile, "deploy-mode"));
+-    panel.appendChild(pathRow("Managed policy" + (managed.present ? "" : " (absent)"),
+-      state.paths.etcFile, "managed"));
++    if (/^Win/.test((typeof navigator !== "undefined" && navigator.platform) || "")) {
++      panel.appendChild(el("div", "cdbx-path",
++        "Managed policy" + (managed.present ? "" : " (absent)") + ": " + state.paths.etcFile +
++        " (Windows registry values; edit with regedit)"));
++    } else {
++      panel.appendChild(pathRow("Managed policy" + (managed.present ? "" : " (absent)"),
++        state.paths.etcFile, "managed"));
++    }
+ 
+     if (state.local && state.local.unknown && state.local.unknown.length) {
+       panel.appendChild(el("div", "cdbx-path",
+@@ -8094,6 +8125,15 @@
      }
    };
  
@@ -233,7 +502,7 @@ index 14f9bb9..36d77e8 100644
 +  // the Community panel); keep the two lists in step. Search must not offer a
 +  // row the panel hides.
 +  var WINDOWS_SEARCH_FEATURES = /^Win/.test((typeof navigator !== "undefined" && navigator.platform) || "") ? [
-+    "Panel tabs", "Files quick open", "Diff view modes", "Load large sessions in full", "Jira issue tracker",
++    "Files quick open", "Load large sessions in full", "Jira issue tracker",
 +    "Auto-archive delay after a PR merges or closes", "Theme picker", "Developer tools", "Custom models",
 +    "Allow non-Anthropic models"
 +  ] : null;
@@ -241,7 +510,7 @@ index 14f9bb9..36d77e8 100644
    var EXTRA_SEARCH_STATIC = [
      // Community Features - Code
      { kind: "features", title: "Sessions in the sidebar", rowTitle: "Sessions in the sidebar",
-@@ -7836,6 +7866,7 @@
+@@ -8380,6 +8420,7 @@
      for (var j = 0; j < EXTRA_SEARCH_STATIC.length; j++) {
        var item = EXTRA_SEARCH_STATIC[j];
        if (!kinds[item.kind]) continue;
@@ -250,7 +519,7 @@ index 14f9bb9..36d77e8 100644
          kind: item.kind,
          title: item.title,
 diff --git a/js/files_quick_open_main.js b/js/files_quick_open_main.js
-index a724043..d43f9db 100644
+index 99ab86e..22240d6 100644
 --- a/js/files_quick_open_main.js
 +++ b/js/files_quick_open_main.js
 @@ -13,7 +13,7 @@
@@ -425,19 +694,6 @@ index d97fe8d..59b6a13 100644
    var DIR = "cdb-jira-tracker";
    var SCRIPT_SLOT = "/*__CDB_JIRA_SCRIPT__*/";
    var HASH_SLOT = "__CDB_JIRA_SCRIPT_HASH__";
-diff --git a/js/panel_tabs_main.js b/js/panel_tabs_main.js
-index c71a670..69ed0ba 100644
---- a/js/panel_tabs_main.js
-+++ b/js/panel_tabs_main.js
-@@ -12,7 +12,7 @@
-  */
- ;/*__CDB_PANEL_TABS__*/(function () {
-   "use strict";
--  if (typeof process === "undefined" || process.platform !== "linux") return;
-+  if (typeof process === "undefined" || (process.platform !== "linux" && process.platform !== "win32")) return;
-   if (globalThis.__cdbPanelTabsMain) return;
-   globalThis.__cdbPanelTabsMain = true;
- 
 diff --git a/js/theme_picker_page.html b/js/theme_picker_page.html
 index 1057cda..7bd636a 100644
 --- a/js/theme_picker_page.html
@@ -465,7 +721,7 @@ index 7f8b2ec..e944ca0 100644
    globalThis.__cdbTranscriptLimitsMain = true;
  
 diff --git a/patches/Makefile b/patches/Makefile
-index 2e8061c..814eb46 100644
+index d4a3d5e..22c8c62 100644
 --- a/patches/Makefile
 +++ b/patches/Makefile
 @@ -1,9 +1,10 @@
@@ -517,7 +773,7 @@ index 2e8061c..814eb46 100644
  
  # JS snippets shared between patches. Nim embeds them via staticRead,
  # so a change to the .js forces a rebuild of the binary.
-@@ -221,5 +237,11 @@ community/add_feature_jira_tracker: \
+@@ -214,5 +230,11 @@ community/add_feature_jira_tracker: \
    ../js/jira_tracker_web_page.js
  
  
@@ -589,7 +845,7 @@ index 66746b6..d88dbe6 100644
  
    # What C, D, E and G sit in front of; asserted on the patched result too.
 diff --git a/patches/community/add_feature_auto_archive_grace_ion.nim b/patches/community/add_feature_auto_archive_grace_ion.nim
-index 0997a71..a83bf26 100644
+index f789fd2..875c58f 100644
 --- a/patches/community/add_feature_auto_archive_grace_ion.nim
 +++ b/patches/community/add_feature_auto_archive_grace_ion.nim
 @@ -73,6 +73,10 @@ type Aliases = object
@@ -612,15 +868,67 @@ index 0997a71..a83bf26 100644
  const rowNewRe =
    re2"""function [\w$]+\([\w$]+,[\w$]+\)\{(?:let|var) [\w$]+=[\w$]+\(\d+\),\{repoKey:[\w$]+,sessionRef:[\w$]+,sessionRepo:[\w$]+,(?:sessionRepos:[\w$]+,)?isPrimary:[\w$]+,[\s\S]*?[\w$]+\(([\w$]+),[\w$]+\([\w$]+,[\w$]+,[\w$]+,[\w$]+,[\w$]+,[\w$]+\)\)\)\}"""
  
-@@ -234,6 +238,8 @@ proc applyRail(s: string, aliases: Aliases): string =
-   if bodyEnd < 0:
-     raise newException(ValueError, "session rail: no end")
-   let body = s[site.boundaries.a ..< bodyEnd]
-+  # Windows 19.9903.1's aside has no capture handlers:
-+  #   return G2($,119,B9("aside",{ref:ge,"aria-label":se,tabIndex:-1,className:ve,children:OD(be,Re)}))}
-   # Every return is either `return null` or the aside with a two-element
-   # children array (the wrapper also guards with Array.isArray at run time).
-   let aside = unique(
+diff --git a/patches/community/add_feature_custom_models.nim b/patches/community/add_feature_custom_models.nim
+index 5a17f2f..3d12836 100644
+--- a/patches/community/add_feature_custom_models.nim
++++ b/patches/community/add_feature_custom_models.nim
+@@ -539,16 +539,29 @@ const HOST_CALL =
+ let restartDefRe =
+   re2"""async function ([\w$]+)\(([\w$]+),([\w$]+),([\w$]+),([\w$]+)\)\{let\{sessionId:([\w$]+)\}=([\w$]+);if\(([\w$]+)\.query&&\([\w$]+\.[\w$]+\.info\(`\[CCD\] Restarting session \$\{([\w$]+)\}'s Claude Code"""
+ let hostSiteRe =
+-  re2"""this\.sessionLifecycle=new [\w$]+\(\{\.\.\.this\.commonDeps,startSession:\(\.\.\.([\w$]+)\)=>this\.startSession\(\.\.\.([\w$]+)\),teardownSession:"""
++  re2"""this\.sessionLifecycle=new [\w$]+\(\{(?:\.\.\.this\.commonDeps,startSession:\(\.\.\.([\w$]+)\)=>this\.startSession\(\.\.\.([\w$]+)\),teardownSession:|startSession:\(\.\.\.([\w$]+)\)=>this\.startSession\(\.\.\.([\w$]+)\),warmSession:\(\.\.\.([\w$]+)\)=>this\.warmSession\(\.\.\.([\w$]+)\),sendMessage:\(\.\.\.([\w$]+)\)=>this\.sendMessage\(\.\.\.([\w$]+)\),teardownSession:)"""
+ 
+ proc hostSites(s: string): seq[RegexMatch2] =
+-  ## The constructor sites whose arrow forwards its own rest parameter.
++  ## The constructor sites whose arrows forward their own rest parameter. Two
++  ## shapes: v19.56994.1+ spreads `...this.commonDeps` and starts with
++  ## startSession/teardownSession; older packages (the Windows 19.39161.x
++  ## build) have no commonDeps and list startSession, warmSession, sendMessage,
++  ## teardownSession.
+   for m in s.findAll(hostSiteRe):
+-    if s[m.group(0)] == s[m.group(1)]:
++    var ok = true
++    var seen = false
++    for pair in [(0, 1), (2, 3), (4, 5), (6, 7)]:
++      let a = s[m.group(pair[0])]
++      let b = s[m.group(pair[1])]
++      if a.len > 0 or b.len > 0:
++        seen = true
++        if a != b:
++          ok = false
++    if ok and seen:
+       result.add m
+ 
+ let hostEndStateRe =
+-  re2"""\(\(globalThis\.__cdbCustomModels&&globalThis\.__cdbCustomModels\.sessionHost\)\|\|function\(\)\{\}\)\(this,([\w$]+)\),this\.sessionLifecycle=new [\w$]+\(\{\.\.\.this\.commonDeps,startSession:"""
++  re2"""\(\(globalThis\.__cdbCustomModels&&globalThis\.__cdbCustomModels\.sessionHost\)\|\|function\(\)\{\}\)\(this,([\w$]+)\),this\.sessionLifecycle=new [\w$]+\(\{(?:\.\.\.this\.commonDeps,startSession:|startSession:)"""
+ const RESTART_BODY_WINDOW = 700
+ 
+ proc restartFns(s: string): seq[tuple[name: string, at: int]] =
+@@ -701,6 +714,8 @@ proc noClassBetween(s: string, a, b: int): bool =
+ # alone is not enough. It does nothing unless a switch waits.
+ const RESULT_CALL =
+   "((globalThis.__cdbCustomModels&&globalThis.__cdbCustomModels.turnResult)||function(){})"
++let resultCallerRePos =
++  re2"""([\w$]+)\.type==="result"&&([\w$]+)\.subtype==="success"&&!([\w$]+)\.is_error&&!([\w$]+)\.parent_tool_use_id&&!([\w$]+)\(([\w$]+)\)&&!([\w$]+)\.isRunning&&([\w$]+)\.query===([\w$]+)&&this\.deps\.remoteControlLifecycle\(\)\.raiseOwedLapseNotice\(([\w$]+)\)"""
+ let resultCallerRe =
+   re2"""([\w$]+)\.type!=="result"\|\|([\w$]+)\.subtype!=="success"\|\|([\w$]+)\.is_error\|\|([\w$]+)\.parent_tool_use_id\|\|([\w$]+)\(([\w$]+)\)\|\|([\w$]+)\.isRunning\|\|([\w$]+)\.query!==([\w$]+)\|\|this\.deps\.remoteControlLifecycle\(\)\.raiseOwedLapseNotice\(([\w$]+)\)"""
+ let resultEndStateRe =
+@@ -711,8 +726,11 @@ type ResultCaller = tuple[g, i, e, notice: string, a: int]
+ 
+ proc resultCallers(s: string): seq[ResultCaller] =
+   ## The success-only caller with names agreeing, after the result handler
+-  ## closed the cycle in the same message's path.
+-  for m in s.findAll(resultCallerRe):
++  ## closed the cycle in the same message's path. Both shapes: the positive
++  ## `type==="result"&&subtype==="success"&&...` (older packages, the Windows
++  ## 19.39161.x build) and the negated `type!=="result"||...` chain
++  ## (v19.56994.1+). Both capture groups in the same order.
++  for m in s.reAll(resultCallerRePos) & s.reAll(resultCallerRe):
+     let g = s[m.group(0)]
+     let i = s[m.group(6)]
+     if s[m.group(1)] != g or s[m.group(2)] != g or s[m.group(3)] != g or
 diff --git a/patches/community/add_feature_files_quick_open.nim b/patches/community/add_feature_files_quick_open.nim
 index 6bb1d6c..c0e3bc2 100644
 --- a/patches/community/add_feature_files_quick_open.nim
@@ -657,10 +965,10 @@ index 95305a6..686580a 100644
  let attachDefRe =
    re2"""function ([\w$]+)\(([\w$]+)\)\{return ([\w$]+)\.add\(([\w$]+)\),\(\)=>\{([\w$]+)\.delete\(([\w$]+)\)\}\}"""
 diff --git a/patches/community/add_feature_theme_picker.nim b/patches/community/add_feature_theme_picker.nim
-index bc092dd..4efa4e4 100644
+index d34c1cd..00c7db8 100644
 --- a/patches/community/add_feature_theme_picker.nim
 +++ b/patches/community/add_feature_theme_picker.nim
-@@ -49,7 +49,7 @@ const PICKER_PRELOAD = staticRead("../../js/theme_picker_preload.js")
+@@ -56,7 +56,7 @@ const PICKER_PRELOAD = staticRead("../../js/theme_picker_preload.js")
  
  const PICKER_JS_HEAD =
    """;(function(){
@@ -669,7 +977,7 @@ index bc092dd..4efa4e4 100644
  var _electron=require("electron"),_app=_electron.app,_bw=_electron.BrowserWindow,_ipc=_electron.ipcMain;
  var _path=require("path"),_fs=require("fs");
  var __cdbPk_marker="__cdb_theme_picker";
-@@ -71,7 +71,7 @@ var __cdbPk_win=null;
+@@ -89,7 +89,7 @@ var __cdbPk_win=null;
  // truncates the file.
  var __cdbPk_JSONC="claude-desktop-extra.jsonc",__cdbPk_JSON="claude-desktop-extra.json";
  function __cdbPk_strip(s){return String(s).replace(/("(?:[^"\\]|\\.)*")|\/\*[\s\S]*?\*\/|\/\/[^\n\r]*/g,function(m,str){return str?str:""}).replace(/,(\s*[}\]])/g,"$1")}
@@ -678,7 +986,7 @@ index bc092dd..4efa4e4 100644
  // Read on every press rather than cached: the settings page writes the file
  // directly, and a chord is rare enough that two stats cost nothing. The .jsonc is
  // the human-owned file and wins, like every other consumer of this config. Absent
-@@ -128,7 +128,7 @@ return;
+@@ -146,7 +146,7 @@ return;
  }
  var a=__cdbPk_assets();
  __cdbPk_win=new _bw({width:920,height:660,minWidth:520,minHeight:420,title:"Themes",backgroundColor:"#0e0e11",autoHideMenuBar:true,webPreferences:{preload:a.preload,contextIsolation:true,nodeIntegration:false,sandbox:true,spellcheck:false,partition:__cdbPk_session()}});
@@ -688,7 +996,7 @@ index bc092dd..4efa4e4 100644
  __cdbPk_win.webContents.on("did-fail-load",function(e,code,desc,url,main){if(main!==false)__cdbPk_log("page load failed "+code+" "+desc)});
  __cdbPk_win.loadFile(a.html).catch(function(){});
 diff --git a/patches/core/add_feature_custom_themes.nim b/patches/core/add_feature_custom_themes.nim
-index 6b2f743..840c6c3 100644
+index 200e08d..0220684 100644
 --- a/patches/core/add_feature_custom_themes.nim
 +++ b/patches/core/add_feature_custom_themes.nim
 @@ -243,7 +243,7 @@ static:
@@ -700,34 +1008,33 @@ index 6b2f743..840c6c3 100644
  var _path=require("path"),_fs=require("fs"),_app=require("electron").app,_nt=require("electron").nativeTheme,_BW=require("electron").BrowserWindow;
  // The effective app mode: upstream sets nativeTheme.themeSource from its Appearance setting, so
  // shouldUseDarkColors is the mode the renderer shows (system/light/dark all resolve here).
-@@ -416,7 +416,7 @@ __cdb_migrate();
- // js/extra_settings_main.js: if they disagree, the theme engine and the flag
- // loader disagree about what the very same file says.
- var __cdb_stripJsonc=function(s){var o="",q=false,i=0;while(i<s.length){var c=s[i];if(q){o+=c;if(c==="\\"&&i+1<s.length){o+=s[i+1];i++}else if(c==='"'){q=false}i++;continue}if(c==='"'){q=true;o+=c;i++;continue}if(c==="/"&&s[i+1]==="/"){while(i<s.length&&s[i]!=="\n")i++;continue}if(c==="/"&&s[i+1]==="*"){i+=2;while(i<s.length&&!(s[i]==="*"&&s[i+1]==="/"))i++;i+=2;continue}if(c===","){var j=i+1;while(j<s.length){if(s[j]===" "||s[j]==="\t"||s[j]==="\r"||s[j]==="\n"){j++;continue}if(s[j]==="/"&&s[j+1]==="/"){while(j<s.length&&s[j]!=="\n")j++;continue}if(s[j]==="/"&&s[j+1]==="*"){j+=2;while(j<s.length&&!(s[j]==="*"&&s[j+1]==="/"))j++;j+=2;continue}break}if(s[j]==="}"||s[j]==="]"){i++;continue}}o+=c;i++}return o};
--var __cdb_readRaw=function(p){try{return _fs.readFileSync(p,"utf8")}catch(e){if(e.code!=="ENOENT")__cdb_log("Error reading "+p+": "+e.message);return null}};
-+var __cdb_readRaw=function(p){try{return _fs.readFileSync(p,"utf8").replace(/^\uFEFF/,"")}catch(e){if(e.code!=="ENOENT")__cdb_log("Error reading "+p+": "+e.message);return null}};
+@@ -440,7 +440,7 @@ return " at line "+head.length+" column "+(head[head.length-1].length+1);
+ }
+ // Why the last read failed, "" when it worked or there is no such file.
+ var __cdb_readFailed="";
+-var __cdb_readRaw=function(p){try{return _fs.readFileSync(p,"utf8")}catch(e){if(e.code!=="ENOENT"){__cdb_readFailed=e.message||String(e);__cdb_log("Error reading "+p+": "+__cdb_readFailed)}return null}};
++var __cdb_readRaw=function(p){try{return _fs.readFileSync(p,"utf8").replace(/^\uFEFF/,"")}catch(e){if(e.code!=="ENOENT"){__cdb_readFailed=e.message||String(e);__cdb_log("Error reading "+p+": "+__cdb_readFailed)}return null}};
  var __cdb_parseFailed=false;
- var __cdb_readCfg=function(p){var r=__cdb_readRaw(p);if(r===null)return null;try{return JSON.parse(__cdb_stripJsonc(r))}catch(e){__cdb_parseFailed=true;__cdb_log("Error parsing "+p+": "+e.message);return null}};
+ var __cdb_readCfg=function(p){var r=__cdb_readRaw(p);if(r===null)return null;try{return JSON.parse(__cdb_stripJsonc(r))}catch(e){__cdb_parseFailed=true;__cdb_log("Error parsing "+p+": syntax error"+__cdb_parseWhere(r,e));return null}};
  // One theme per file from themes.d/. A file is either the theme object itself (name =
 diff --git a/patches/core/add_feature_extra_settings.nim b/patches/core/add_feature_extra_settings.nim
-index 466c689..3223ac3 100644
+index a8673a8..a3cc5e3 100644
 --- a/patches/core/add_feature_extra_settings.nim
 +++ b/patches/core/add_feature_extra_settings.nim
-@@ -312,6 +312,14 @@ proc apply*(input: string): string =
+@@ -317,6 +317,13 @@ proc apply*(input: string): string =
      elif landed.len > 1:
        echo "  [FAIL] VM probe capture: " & $landed.len & " end-state hits (expected 1)"
        quit(1)
 +    elif findAll(result, re2"""[{,]qemuPath:[\w$]+[,}]""").len == 0 and
 +        findAll(result, re2"""[{,]virtiofsdPath:[\w$]+[,}]""").len == 0:
-+      # The Windows package (5.1231.0) has no QEMU backend: no minified object
-+      # carries a qemu or virtiofsd path at all (sub-patch A's module names
-+      # them only with spaces or in calls). Its only consumer, the Linux
-+      # Computer Use status page, answers "Linux only" on win32.
++      # The Windows package has no QEMU backend: no minified object carries a
++      # qemu or virtiofsd path at all. Its only consumer, the Linux Computer
++      # Use status page, answers "Linux only" on win32.
 +      echo "  [OK] VM probe capture: no QEMU/virtiofsd probe in this bundle (Windows package), nothing to publish"
 +      patchesApplied.inc
      else:
-       # Groups: 0 the cache assigned, 1 the cache the IIFE returns, 2 the memo,
-       # 3 the getter, 4 the cache the getter returns. 0, 1 and 4 must agree.
+       # Groups: 0 the cache assigned, 1 the cache the IIFE returns (older
+       # minifier output only), 2 the memo the outer function returns (older
 diff --git a/patches/core/add_growthbook_overrides.nim b/patches/core/add_growthbook_overrides.nim
 index 360130b..3b63213 100644
 --- a/patches/core/add_growthbook_overrides.nim
@@ -747,7 +1054,7 @@ index 360130b..3b63213 100644
        let transformCall = result[setter.group(2)] # "jit(e)"
        let tail = result[setter.group(4)]
 diff --git a/scripts/apply_patches.py b/scripts/apply_patches.py
-index 850694a..00f6b6b 100644
+index 850694a..e50def3 100644
 --- a/scripts/apply_patches.py
 +++ b/scripts/apply_patches.py
 @@ -11,7 +11,11 @@ target location.
@@ -763,7 +1070,7 @@ index 850694a..00f6b6b 100644
  
  <app_dir> is the directory that contains app.asar.contents/, i.e. the same
  path that build-patched-tarball.sh uses as "$WORK_DIR/app".
-@@ -35,6 +39,41 @@ PATCH_SUBDIRS = ("linux", "core", "community")
+@@ -35,6 +39,37 @@ PATCH_SUBDIRS = ("linux", "core", "community")
  # remove a patch.
  EXPECTED_PATCH_COUNT = 80
  
@@ -785,16 +1092,12 @@ index 850694a..00f6b6b 100644
 +    "add_feature_custom_models",
 +    "add_feature_custom_themes",
 +    "add_feature_dev_tools_toggle",
-+    "add_feature_diff_views",
-+    "add_feature_diff_views_bridge",
 +    "add_feature_extra_settings",
 +    "add_feature_extra_settings_bridge",
 +    "add_feature_files_quick_open",
 +    "add_feature_files_quick_open_bridge",
 +    "add_feature_files_quick_open_worker",
 +    "add_feature_jira_tracker",
-+    "add_feature_panel_tabs",
-+    "add_feature_panel_tabs_bridge",
 +    "add_feature_theme_picker",
 +    "add_feature_transcript_limits",
 +    "add_feature_transcript_limits_worker",
@@ -805,7 +1108,7 @@ index 850694a..00f6b6b 100644
  # Byte strings that only ever appear in a bundle one of our builds already
  # patched: every injected identifier starts with `__cdb`, and
  # `__nav_spoof_applied` is the marker of the navigator spoof removed for issue
-@@ -219,12 +258,58 @@ def run_nim_patch(nim_bin: Path, target_file: Path) -> bool:
+@@ -219,12 +254,58 @@ def run_nim_patch(nim_bin: Path, target_file: Path) -> bool:
          return False
  
  
@@ -868,7 +1171,7 @@ index 850694a..00f6b6b 100644
  
      if not patches_dir.is_dir():
          print(f"[ERROR] patches_dir not found: {patches_dir}", file=sys.stderr)
-@@ -273,6 +358,9 @@ def main():
+@@ -273,6 +354,9 @@ def main():
          )
          sys.exit(1)
  
@@ -879,7 +1182,7 @@ index 850694a..00f6b6b 100644
      nim_jobs_by_target = {}  # real_target -> list[(patch_file, nim_binary)]
  
 diff --git a/scripts/run-feature-tests.sh b/scripts/run-feature-tests.sh
-index a7e5b1e..c5dc7fa 100755
+index ab03da3..3af6f48 100755
 --- a/scripts/run-feature-tests.sh
 +++ b/scripts/run-feature-tests.sh
 @@ -1,5 +1,5 @@
@@ -897,7 +1200,7 @@ index a7e5b1e..c5dc7fa 100755
  
  set -uo pipefail
  
-@@ -34,17 +35,25 @@ EXPECTED_TEST_HARNESSES=107
+@@ -34,17 +35,25 @@ EXPECTED_TEST_HARNESSES=108
  CATEGORIES=(community core linux)
  
  usage() {
@@ -926,7 +1229,7 @@ index a7e5b1e..c5dc7fa 100755
      echo "[ERROR] node is required to run the feature test harnesses" >&2
      exit 1
 diff --git a/scripts/tests/community/test-auto-archive-grace.mjs b/scripts/tests/community/test-auto-archive-grace.mjs
-index 99037e7..bcd5af7 100644
+index 9b08e61..dad638e 100644
 --- a/scripts/tests/community/test-auto-archive-grace.mjs
 +++ b/scripts/tests/community/test-auto-archive-grace.mjs
 @@ -225,7 +225,7 @@ await test("injected: a null lookup between sweeps keeps the deadline, OPEN clea
@@ -1086,11 +1389,120 @@ index 406b6a1..33c1ce4 100644
  });
  const temp = fs.mkdtempSync(join(os.tmpdir(), "cdb-jira-send-"));
  const repo = join(temp, "repo"), link = join(temp, "repo-link"), plainDir = join(temp, "plain");
+diff --git a/scripts/tests/core/test-deployment-main.mjs b/scripts/tests/core/test-deployment-main.mjs
+index 3b3c2c2..2178c1f 100644
+--- a/scripts/tests/core/test-deployment-main.mjs
++++ b/scripts/tests/core/test-deployment-main.mjs
+@@ -842,5 +842,104 @@ section("[17] cdb-deploy:ollama: loopback gateways only, the address from the st
+   }
+ }
+ 
++// --- [18] Windows: %LOCALAPPDATA%\Claude-3p and the registry policy ---------
++section("[18] Windows: %LOCALAPPDATA%\\Claude-3p and the registry policy");
++{
++  const cp = require2("child_process");
++  const realExec = cp.execFile;
++  const realPlatform = Object.getOwnPropertyDescriptor(process, "platform");
++  const realLocal = process.env.LOCALAPPDATA;
++  const local = mkdtempSync(join(tmpdir(), "cdb-localappdata-"));
++  const regOut = { HKCU: null, HKLM: null };
++  const calls = [];
++  try {
++    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
++    process.env.LOCALAPPDATA = local;
++    cp.execFile = (file, args, opts, cb) => {
++      calls.push(file + " " + args.join(" "));
++      const hive = String(args[1]).split("\\")[0];
++      if (regOut[hive] === null) {
++        const e = new Error("Command failed: reg query");
++        e.code = 1;
++        setImmediate(() => cb(e, "", "ERROR: The system was unable to find the specified registry key or value."));
++        return;
++      }
++      setImmediate(() => cb(null, regOut[hive], ""));
++    };
++    const p = install();
++    const r = await p.call("cdb-deploy:read");
++    ok(r.ok === true, "cdb-deploy:read answers on Windows");
++    ok(r.paths.threePDir === join(local, "Claude-3p"),
++       "the 3P folder is %LOCALAPPDATA%\\Claude-3p", r.paths.threePDir);
++    ok(r.paths.modeFile === join(local, "Claude-3p", "claude_desktop_config.json"),
++       "the mode file is claude_desktop_config.json in %LOCALAPPDATA%\\Claude-3p");
++    ok(r.paths.libDir === join(local, "Claude-3p", "configLibrary"),
++       "the config library is %LOCALAPPDATA%\\Claude-3p\\configLibrary");
++    ok(r.paths.etcFile === "HKLM\\SOFTWARE\\Policies\\Claude",
++       "the managed policy is the HKLM registry key", r.paths.etcFile);
++    ok(r.managed && r.managed.registry === true && r.managed.present === false,
++       "no registry policy: absent, flagged as registry", JSON.stringify(r.managed));
++    ok(calls.some((c) => /reg\.exe query HKCU\\SOFTWARE\\Policies\\Claude$/.test(c)) &&
++       calls.some((c) => /reg\.exe query HKLM\\SOFTWARE\\Policies\\Claude$/.test(c)),
++       "both HKCU and HKLM policy keys are queried with reg.exe", calls.join(" | "));
++
++    // HKCU values: parsed by the schema kind of each key.
++    regOut.HKCU = [
++      "HKEY_CURRENT_USER\\SOFTWARE\\Policies\\Claude",
++      "    inferenceProvider    REG_SZ    gateway",
++      "    inferenceGatewayBaseUrl    REG_SZ    http://localhost:11434",
++      "    inferenceStreamIdleTimeoutSec    REG_DWORD    0x708",
++      "    chatTabEnabled    REG_DWORD    0x1",
++      "    inferenceModels    REG_SZ    [\"qwen3-coder\",\"qwen3.5:4b\"]",
++      ""
++    ].join("\r\n");
++    let w = await p.call("cdb-deploy:read");
++    ok(w.managed.present === true && w.managed.usable === true && w.managed.hive === "HKCU",
++       "an HKCU policy is read", JSON.stringify(w.managed));
++    ok(w.managed.provider === "gateway" && w.managed.policyMode === "any" && w.source === "managed",
++       "the HKCU policy decides the configuration");
++    ok(w.editable === false, "a usable registry policy makes the panel read-only");
++    ok(w.managed.keys.indexOf("inferenceStreamIdleTimeoutSec") >= 0 && w.managed.keys.indexOf("chatTabEnabled") >= 0,
++       "the policy's value names are reported", JSON.stringify(w.managed.keys));
++
++    // A REG_DWORD bool: 0x1 means true, and disableDeploymentModeChooser pins 3P.
++    regOut.HKCU = [
++      "HKEY_CURRENT_USER\\SOFTWARE\\Policies\\Claude",
++      "    inferenceProvider    REG_SZ    gateway",
++      "    disableDeploymentModeChooser    REG_DWORD    0x1",
++      ""
++    ].join("\r\n");
++    w = await p.call("cdb-deploy:read");
++    ok(w.managed.policyMode === "3p" && w.managed.locksSignIn === true,
++       "REG_DWORD 0x1 -> true: disableDeploymentModeChooser pins 3P", JSON.stringify(w.managed));
++
++    // HKLM values replace every HKCU value.
++    regOut.HKLM = [
++      "HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\Claude",
++      "    inferenceProvider    REG_SZ    gateway",
++      "    deploymentMode    REG_SZ    3p",
++      "    chatTabEnabled    REG_DWORD    0x0",
++      ""
++    ].join("\r\n");
++    w = await p.call("cdb-deploy:read");
++    ok(w.managed.hive === "HKLM" && w.managed.policyMode === "3p" && w.managed.locksSignIn === true,
++       "HKLM replaces HKCU and pins 3P", JSON.stringify(w.managed));
++
++    // With no registry policy, a write creates the library under %LOCALAPPDATA%\Claude-3p.
++    regOut.HKLM = null; regOut.HKCU = null;
++    const w2 = await p.call("cdb-deploy:set", "inferenceProvider", "gateway");
++    ok(w2.ok === true, "cdb-deploy:set writes on Windows", JSON.stringify(w2));
++    ok(existsSync(join(local, "Claude-3p", "configLibrary", "_meta.json")),
++       "the config library is created under %LOCALAPPDATA%\\Claude-3p");
++    const after = await p.call("cdb-deploy:read");
++    ok(after.local.present === true && after.local.values.inferenceProvider === "gateway" && after.expected === "3p",
++       "the written config is read back and selects 3P");
++  } finally {
++    cp.execFile = realExec;
++    Object.defineProperty(process, "platform", realPlatform);
++    if (realLocal === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = realLocal;
++  }
++}
++
+ console.log("\n" + (fail ? `${pass} passed, ${fail} FAILED` : `ALL ${pass} CHECKS PASSED`));
+ process.exit(fail ? 1 : 0);
 diff --git a/scripts/tests/core/test-extra-settings-dom.mjs b/scripts/tests/core/test-extra-settings-dom.mjs
-index da51417..f64d38f 100644
+index f908aaa..57cfb2a 100644
 --- a/scripts/tests/core/test-extra-settings-dom.mjs
 +++ b/scripts/tests/core/test-extra-settings-dom.mjs
-@@ -4470,11 +4470,33 @@ async function run() {
+@@ -5030,11 +5030,60 @@ async function run() {
    const box = navbox();
  
    // --- the Windows build: the page runs with navigator.platform "Win32" and
@@ -1102,9 +1514,36 @@ index da51417..f64d38f 100644
 -    ok(items.length === 1 && items[0].textContent.trim() === "Models",
 -       "Windows: the row is Models (" + (items[0] ? items[0].textContent.trim() : "none") + ")");
 +    const names = items.map(function (it) { return it.textContent.trim(); });
-+    ok(names.join(",") === "Themes,Community,Models,Anthropic",
-+       "Windows: Themes, Community, Models and Anthropic, no Deployment (" + names.join(",") + ")");
++    ok(names.join(",") === "Themes,Community,Models,Anthropic,Deployment",
++       "Windows: Themes, Community, Models, Anthropic and Deployment (" + names.join(",") + ")");
++    window.__deployState.paths = {
++      userData: "C:\\Users\\u\\AppData\\Roaming\\Claude",
++      threePDir: "C:\\Users\\u\\AppData\\Local\\Claude-3p",
++      modeFile: "C:\\Users\\u\\AppData\\Local\\Claude-3p\\claude_desktop_config.json",
++      libDir: "C:\\Users\\u\\AppData\\Local\\Claude-3p\\configLibrary",
++      metaFile: "C:\\Users\\u\\AppData\\Local\\Claude-3p\\configLibrary\\_meta.json",
++      etcFile: "HKLM\\SOFTWARE\\Policies\\Claude"
++    };
++    window.__deployState.managed = { present: true, usable: true, registry: true, hive: "HKLM",
++      keys: ["inferenceProvider"], provider: "gateway", locksSignIn: false, policyMode: "any", error: "" };
 +    for (const it of items) await assertPanelMounts(it);
++    const depItem = items[names.indexOf("Deployment")];
++    if (depItem) {
++      depItem.click();
++      await sleep(120);
++      const dp = document.querySelector(".cdbx-panel");
++      ok(!!dp && !!dp.querySelector(".cdbx-h1") && dp.querySelector(".cdbx-h1").textContent === "Deployment",
++         "Windows: the Deployment panel mounts");
++      ok(!!dp && /A managed policy is active \(Windows registry\)/.test(dp.textContent),
++         "Windows: the Deployment panel reports the registry policy");
++      ok(!!dp && dp.textContent.indexOf("HKLM\\SOFTWARE\\Policies\\Claude") >= 0,
++         "Windows: the Deployment panel names the HKLM policy key");
++      const managedPath = dp ? Array.from(dp.querySelectorAll(".cdbx-path")).map(function (n) { return n.textContent; }).join(" | ") : "";
++      ok(/Managed policy: HKLM\\SOFTWARE\\Policies\\Claude \(Windows registry values/.test(managedPath),
++         "Windows: the managed policy is shown as registry text, not a file link", managedPath);
++      ok(!!dp && dp.querySelectorAll(".cdbx-pathrow").length === 2,
++         "Windows: only Configuration and Deployment mode have file buttons");
++    }
 +    const community = items[names.indexOf("Community")];
 +    if (community) {
 +      community.click();
@@ -1128,7 +1567,7 @@ index da51417..f64d38f 100644
      window.__cmConfig = { ok: true, enabled: true, configured: true, lockedByJsonc: false, source: "default",
        surfaces: ["ccd", "code"], models: 1, webSearch: "", webSearchLocked: false,
        smallFastModel: "", smallFastModelLocked: false, searchConflict: "", subagentModel: "", subagentModelLocked: false,
-@@ -4490,8 +4512,8 @@ async function run() {
+@@ -5050,8 +5099,8 @@ async function run() {
          keySource: "stored", preset: "opencode-go", sessionHeader: "x-opencode-session", effort: ["low", "max"], context: "1m",
          models: [{ id: "glm-5.3", alias: "claude-glm-5.3", listedAs: ["claude-glm-5.3[1m]"], name: "GLM-5.3",
            description: "", vision: false, thinking: true, context: "1m", effort: ["low", "max"], effortDefault: "max", badge: "", agent: false }] }] };
@@ -1139,7 +1578,7 @@ index da51417..f64d38f 100644
        const winPanel = document.querySelector(".cdbx-panel");
        const winCard = winPanel && winPanel.querySelector(".cdbx-models-card");
        ok(!!winCard && /session header x-opencode-session/.test(winCard.querySelector(".cdbx-state").textContent),
-@@ -4532,12 +4554,18 @@ async function run() {
+@@ -5092,12 +5141,18 @@ async function run() {
          pop.appendChild(lb);
          document.body.appendChild(pop);
  
