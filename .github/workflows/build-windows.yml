@@ -259,31 +259,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $cands = @('C:\Program Files (x86)\Inno Setup 6\ISCC.exe', 'C:\Program Files\Inno Setup 6\ISCC.exe',
-            (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'))
-          $iscc = $cands | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if (-not $iscc) { $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source }
-          if (-not $iscc) { throw 'ISCC.exe not found' }
-          foreach ($arch in @('x64', 'arm64')) {
-            $zip = Get-ChildItem dist -Filter "*-windows-$arch.zip" | Select-Object -First 1
-            if (-not $zip) { throw "no zip for $arch" }
-            $name = $zip.BaseName   # claude-desktop-extra-<version>-windows-<arch>
-            $version = $name -replace '^claude-desktop-extra-(.*)-windows-[^-]+$', '$1'
-            $work = Join-Path $env:RUNNER_TEMP "inst-$arch"
-            if (Test-Path $work) { Remove-Item -Recurse -Force $work }
-            Expand-Archive $zip.FullName -DestinationPath $work
-            $stage = Get-ChildItem $work -Directory | Select-Object -First 1
-            $app = Join-Path $work 'app'
-            Expand-Archive (Join-Path $stage.FullName 'app.zip') -DestinationPath $app
-            if (-not (Test-Path (Join-Path $app 'claude.exe'))) { throw "claude.exe missing in the $arch app tree" }
-            & $iscc "/DAppVersion=$version" "/DAppArch=$arch" "/DAppTree=$app" "/DStageDir=$($stage.FullName)" "/DOutputDir=$PWD\dist" "/DOutputBaseFilename=$name-setup" "packaging\windows\claude-desktop-extra.iss"
-            if ($LASTEXITCODE -ne 0) { throw "ISCC failed for $arch (exit $LASTEXITCODE)" }
-            $setup = Join-Path 'dist' "$name-setup.exe"
-            if (-not (Test-Path $setup)) { throw "ISCC produced no $setup" }
-            $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
-            Set-Content -Path "$setup.sha256" -Value "$hash  $name-setup.exe" -Encoding ascii -NoNewline
-            Add-Content -Path "$setup.sha256" -Value ''
-          }
+          ./scripts/windows/build-installer.ps1 -Dist dist
           Get-ChildItem dist | Format-Table Name, Length
 
       - uses: actions/upload-artifact@v7

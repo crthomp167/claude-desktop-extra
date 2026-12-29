@@ -144,6 +144,21 @@ scripts/windows/build-windows.sh --nupkg AnthropicClaude-<version>-full.nupkg --
 
 The absorption probe copies the 3P setup window (about 7,000 files) per ion patch; on Windows with real-time antivirus scanning this step takes several minutes.
 
+**Smart App Control / application-control policies on the build host.** The build compiles the Nim patches into fresh, unsigned executables and runs them (the absorption probe, then `apply_patches.py`). On a Windows host with Smart App Control enforced, Code Integrity blocks them (`WinError 4551`, "An Application Control policy has blocked this file" - the CodeIntegrity/Operational log names the file), and Smart App Control has no per-app exception. Do not turn Smart App Control off for this: run the build in WSL instead, where the host's policy does not apply (the build is a Linux build anyway):
+
+```bash
+# once, inside the distro (as the same user the wrapper runs as, root by default)
+wsl.exe -d Ubuntu -u root -- bash /mnt/<drive>/.../scripts/windows/wsl-setup.sh
+# from Git Bash on Windows: builds in WSL, copies the zip into dist\, then compiles
+# the installer on the host when Inno Setup (ISCC) is installed
+scripts/windows/build-windows-wsl.sh --arch x64
+scripts/windows/build-windows-wsl.sh --arch x64 --nupkg C:/path/AnthropicClaude-<version>-full.nupkg --sha1 <SHA1>
+```
+
+`scripts/windows/build-windows-wsl.sh` makes an LF copy of the working tree inside WSL, runs `scripts/windows/build-windows.sh` there and copies the result to the repo's `dist\`. `scripts/windows/build-installer.ps1 -Dist dist` compiles the installer(s) from the built zip(s) on the host (it is also what the Build Windows workflow's `installer` job runs). The CI `Build Windows` workflow runs on GitHub's Windows runners, which do not enforce Smart App Control.
+
+**Running the built app on a host with Smart App Control on.** Smart App Control also blocks the patched `claude.exe` (its Anthropic signature no longer verifies) and the unsigned setup.exe, with no per-app exception. On such a host, run the build in a Windows VM (or another PC) without Smart App Control; the portable `Install.cmd` build has the same limit. The official signed Claude Desktop app is unaffected.
+
 The Windows version stream is not the Linux one (Windows usually ships first), so a Windows build can meet a bundle the patches were not yet re-fitted to; the build then fails like a Linux build would.
 
 ## Staying in sync with upstream
